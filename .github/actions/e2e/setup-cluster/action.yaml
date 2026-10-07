@@ -98,7 +98,9 @@ runs:
 
       # Disable Pod Identity for Private Clusters
       # https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html#pod-id-considerations
-      if [[ "$PRIVATE_CLUSTER" == 'true' ]]; then
+      # and for IPv6: with eks-pod-identity-agent, eksctl (>= v0.207.0) requires a vpc-cni pod identity, which it then
+      # describes with eks:DescribePodIdentityAssociation (not granted to the CI role). IRSA keeps vpc-cni on IRSA too.
+      if [[ "$PRIVATE_CLUSTER" == 'true' ]] || [[ "$IP_FAMILY" == 'IPv6' ]]; then
         KARPENTER_IAM="""
           - metadata:
               name: karpenter
