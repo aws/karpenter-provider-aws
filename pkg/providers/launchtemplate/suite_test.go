@@ -2721,6 +2721,175 @@ eviction-max-pod-grace-period = 10
 				Entry("IPv6PrefixCount is 100", 100),
 			)
 		})
+		Context("Proactive pod networking", func() {
+			BeforeEach(func() {
+				awsEnv.LaunchTemplateProvider.ClusterIPFamily = corev1.IPv4Protocol
+			})
+			It("should attach no pod addresses when podNetworking is absent", func() {
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod()
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectScheduled(ctx, env.Client, pod)
+				awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+					Expect(input.LaunchTemplateData.NetworkInterfaces[0].SecondaryPrivateIpAddressCount).To(BeNil())
+					Expect(input.LaunchTemplateData.NetworkInterfaces[0].Ipv4PrefixCount).To(BeNil())
+				})
+			})
+			It("should attach no pod addresses when mode is Reactive", func() {
+				nodeClass.Spec.PodNetworking = &v1.PodNetworking{Mode: v1.PodNetworkingModeReactive}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod()
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectScheduled(ctx, env.Client, pod)
+				awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+					Expect(input.LaunchTemplateData.NetworkInterfaces[0].SecondaryPrivateIpAddressCount).To(BeNil())
+				})
+			})
+			It("should set SecondaryPrivateIpAddressCount from the simulated pod count", func() {
+				nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+					Mode:    v1.PodNetworkingModeSimulationSized,
+					Unit:    v1.PodNetworkingUnitSecondaryIP,
+					Quantum: lo.ToPtr[int32](1),
+				}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod()
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				node := ExpectScheduled(ctx, env.Client, pod)
+				nodeClaims := ExpectNodeClaims(ctx, env.Client)
+				Expect(nodeClaims).To(HaveLen(1))
+				predicted := nodeClaims[0].Spec.Resources.Requests[corev1.ResourcePods]
+				Expect(predicted.Value()).To(BeNumerically(">", 0))
+				Expect(node).ToNot(BeNil())
+				var sawCount bool
+				awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+					if c := input.LaunchTemplateData.NetworkInterfaces[0].SecondaryPrivateIpAddressCount; c != nil {
+						sawCount = true
+						// Clipped by the instance type's per-interface limit, so it can only ever
+						// be at or below the prediction, never above it.
+						Expect(int64(*c)).To(BeNumerically("<=", predicted.Value()))
+						Expect(*c).To(BeNumerically(">", int32(0)))
+					}
+					// Secondary IPs and prefixes are mutually exclusive on one interface.
+					if input.LaunchTemplateData.NetworkInterfaces[0].SecondaryPrivateIpAddressCount != nil {
+						Expect(input.LaunchTemplateData.NetworkInterfaces[0].Ipv4PrefixCount).To(BeNil())
+					}
+				})
+				Expect(sawCount).To(BeTrue())
+			})
+			It("should set Ipv4PrefixCount from the simulated pod count in Prefix unit, overriding ipPrefixCount", func() {
+				nodeClass.Spec.IPPrefixCount = lo.ToPtr[int32](6)
+				nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+					Mode: v1.PodNetworkingModeSimulationSized,
+					Unit: v1.PodNetworkingUnitPrefix,
+				}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod()
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectScheduled(ctx, env.Client, pod)
+				var sawCount bool
+				awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+					if c := input.LaunchTemplateData.NetworkInterfaces[0].Ipv4PrefixCount; c != nil {
+						sawCount = true
+						// A small simulated pod count must produce fewer prefixes than the static
+						// nodeclass-wide value of 6. That is the whole point of the feature.
+						Expect(*c).To(BeNumerically("<", int32(6)))
+						Expect(input.LaunchTemplateData.NetworkInterfaces[0].SecondaryPrivateIpAddressCount).To(BeNil())
+					}
+				})
+				Expect(sawCount).To(BeTrue())
+			})
+			It("should clear the nodeclass ipPrefixCount when an interface declares a static secondaryIPCount", func() {
+				// Pre-existing latent defect, made reachable by adding secondaryIPCount to the
+				// CRD: ipCounts fell back to options.IPPrefixCount whenever the interface had no
+				// secondaryIPPrefixCount, even if it had a secondaryIPCount. EC2 rejects both.
+				nodeClass.Spec.IPPrefixCount = lo.ToPtr[int32](2)
+				nodeClass.Spec.NetworkInterfaces = []*v1.NetworkInterface{{
+					NetworkCardIndex: 0,
+					DeviceIndex:      0,
+					InterfaceType:    v1.InterfaceTypeInterface,
+					SecondaryIPCount: lo.ToPtr[int32](5),
+				}}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod()
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectScheduled(ctx, env.Client, pod)
+				var sawCount bool
+				awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+					ni := input.LaunchTemplateData.NetworkInterfaces[0]
+					if lo.FromPtr(ni.SecondaryPrivateIpAddressCount) == int32(5) {
+						sawCount = true
+						Expect(ni.Ipv4PrefixCount).To(BeNil())
+					}
+				})
+				Expect(sawCount).To(BeTrue())
+			})
+			It("should clear ipPrefixCount when the derived unit is SecondaryIP", func() {
+				// EC2 rejects an interface carrying both counts. spec.ipPrefixCount is
+				// nodeclass-wide and would otherwise survive alongside a derived secondary-IP
+				// count on the implicit single-interface path.
+				nodeClass.Spec.IPPrefixCount = lo.ToPtr[int32](2)
+				nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+					Mode:    v1.PodNetworkingModeSimulationSized,
+					Unit:    v1.PodNetworkingUnitSecondaryIP,
+					Quantum: lo.ToPtr[int32](1),
+				}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod()
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectScheduled(ctx, env.Client, pod)
+				var sawCount bool
+				awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+					ni := input.LaunchTemplateData.NetworkInterfaces[0]
+					if ni.SecondaryPrivateIpAddressCount != nil {
+						sawCount = true
+						Expect(ni.Ipv4PrefixCount).To(BeNil())
+					}
+					// Never both, on any launch template this provisioning round produced.
+					Expect(ni.SecondaryPrivateIpAddressCount != nil && ni.Ipv4PrefixCount != nil).To(BeFalse())
+				})
+				Expect(sawCount).To(BeTrue())
+			})
+			It("should mint distinct launch templates for distinct pod counts", func() {
+				// Load-bearing property. The CreateFleet batcher hashes the whole
+				// CreateFleetInput and then runs inputs[0] on behalf of the batch. If two
+				// different address counts collided on one launch template name they would
+				// also collide in one batch, and the losers would launch with the winner's
+				// count. Distinct names are what keeps that from happening.
+				nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+					Mode:    v1.PodNetworkingModeSimulationSized,
+					Unit:    v1.PodNetworkingUnitSecondaryIP,
+					Quantum: lo.ToPtr[int32](1),
+				}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				// Two independent provisioning rounds with different pod counts per node,
+				// forced apart by an anti-affinity-free hostname spread would be fragile here,
+				// so drive the resolver directly instead.
+				resolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
+				opts, err := awsEnv.LaunchTemplateProvider.CreateAMIOptions(ctx, nodeClass, map[string]string{}, map[string]string{})
+				Expect(err).ToNot(HaveOccurred())
+				its, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
+				Expect(err).ToNot(HaveOccurred())
+				its = lo.Filter(its, func(it *corecloudprovider.InstanceType, _ int) bool { return it.Name == "m5.large" })
+				Expect(its).To(HaveLen(1))
+
+				// m5.large in the fake table has Ipv4AddressesPerInterface 10, so 9 usable
+				// secondary addresses. Both counts stay under that so neither is clipped.
+				names := map[int]string{}
+				for _, podCount := range []int{4, 8} {
+					nc := coretest.NodeClaim()
+					nc.Spec.Resources.Requests = corev1.ResourceList{
+						corev1.ResourcePods: *resource.NewQuantity(int64(podCount), resource.DecimalSI),
+					}
+					lts, err := resolver.Resolve(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), opts, "", 0)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(lts).To(HaveLen(1))
+					Expect(lts[0].PreAttach).ToNot(BeNil())
+					Expect(lo.FromPtr(lts[0].PreAttach.SecondaryIPCount)).To(Equal(int32(podCount)))
+					names[podCount] = launchtemplate.LaunchTemplateName(lts[0])
+				}
+				Expect(names[4]).ToNot(Equal(names[8]))
+			})
+		})
 		Context("Windows Custom UserData", func() {
 			BeforeEach(func() {
 				nodePool.Spec.Template.Spec.Requirements = []karpv1.NodeSelectorRequirementWithMinValues{{Key: corev1.LabelOSStable, Operator: corev1.NodeSelectorOpIn, Values: []string{string(corev1.Windows)}}}

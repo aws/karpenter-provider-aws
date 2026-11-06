@@ -349,12 +349,31 @@ func generateNetworkInterfaces(options *amifamily.LaunchTemplate, clusterIPFamil
 		})
 	}
 
+	// The implicit single-interface case. A simulation-sized pod-address count overrides the
+	// static nodeclass-wide IPPrefixCount, which is the whole point: the static value cannot
+	// vary per NodeClaim.
+	prefixCount := lo.Ternary(clusterIPFamily == corev1.IPv6Protocol, nil, options.IPPrefixCount)
+	ipv6PrefixCount := lo.Ternary(clusterIPFamily == corev1.IPv6Protocol, options.IPPrefixCount, nil)
+	var secondaryPrivateIPCount *int32
+	if pa := options.PreAttach; pa != nil && clusterIPFamily == corev1.IPv4Protocol {
+		// EC2 rejects an interface carrying both an Ipv4PrefixCount and a
+		// SecondaryPrivateIpAddressCount, so whichever unit was derived must clear the other.
+		// Clearing the prefix count matters: it is the nodeclass-wide spec.ipPrefixCount, which
+		// would otherwise survive alongside a derived secondary-IP count.
+		if pa.PrefixCount != nil {
+			prefixCount = pa.PrefixCount
+		} else if pa.SecondaryIPCount != nil {
+			secondaryPrivateIPCount = pa.SecondaryIPCount
+			prefixCount = nil
+		}
+	}
 	return []ec2types.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest{
 		{
-			AssociatePublicIpAddress: options.AssociatePublicIPAddress,
-			DeviceIndex:              aws.Int32(0),
-			Ipv4PrefixCount:          lo.Ternary(clusterIPFamily == corev1.IPv6Protocol, nil, options.IPPrefixCount),
-			Ipv6PrefixCount:          lo.Ternary(clusterIPFamily == corev1.IPv6Protocol, options.IPPrefixCount, nil),
+			AssociatePublicIpAddress:       options.AssociatePublicIPAddress,
+			DeviceIndex:                    aws.Int32(0),
+			Ipv4PrefixCount:                prefixCount,
+			Ipv6PrefixCount:                ipv6PrefixCount,
+			SecondaryPrivateIpAddressCount: secondaryPrivateIPCount,
 			Groups: lo.Map(options.SecurityGroups, func(s v1.SecurityGroup, _ int) string {
 				return s.ID
 			}),
@@ -371,6 +390,23 @@ func ipCounts(options *amifamily.LaunchTemplate, ni *amifamily.ResolvedNetworkIn
 	if clusterIPFamily == corev1.IPv4Protocol {
 		ipv4PrefixCount = lo.Ternary(ni.SecondaryIPPrefixCount != nil, ni.SecondaryIPPrefixCount, options.IPPrefixCount)
 		secondaryPrivateIPCount = ni.SecondaryIPCount
+		// A per-interface secondaryIPCount supersedes the nodeclass-wide IPPrefixCount. EC2
+		// rejects an interface carrying both, and before secondaryIPCount became settable this
+		// combination was unreachable, so the fallback above could not produce it.
+		if secondaryPrivateIPCount != nil && ni.SecondaryIPPrefixCount == nil {
+			ipv4PrefixCount = nil
+		}
+		// A simulation-sized count applies only to the interface the VPC CNI uses for pod
+		// addresses. Secondary interfaces keep whatever the nodeclass declared for them.
+		if pa := options.PreAttach; pa != nil && ni.IsPrimary() {
+			if pa.PrefixCount != nil {
+				ipv4PrefixCount = pa.PrefixCount
+				secondaryPrivateIPCount = nil
+			} else if pa.SecondaryIPCount != nil {
+				secondaryPrivateIPCount = pa.SecondaryIPCount
+				ipv4PrefixCount = nil
+			}
+		}
 	}
 	if clusterIPFamily == corev1.IPv6Protocol {
 		ipv6PrefixCount = lo.Ternary(ni.SecondaryIPPrefixCount != nil, ni.SecondaryIPPrefixCount, options.IPPrefixCount)

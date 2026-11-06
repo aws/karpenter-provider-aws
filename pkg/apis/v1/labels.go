@@ -52,6 +52,7 @@ func init() {
 		LabelInstanceMemory,
 		LabelInstanceEBSBandwidth,
 		LabelInstanceNetworkBandwidth,
+		LabelInstanceIPv4AddressesPerInterface,
 		LabelInstanceGPUName,
 		LabelInstanceGPUManufacturer,
 		LabelInstanceGPUCount,
@@ -161,6 +162,13 @@ var (
 	LabelInstanceMemory                       = apis.Group + "/instance-memory"
 	LabelInstanceEBSBandwidth                 = apis.Group + "/instance-ebs-bandwidth"
 	LabelInstanceNetworkBandwidth             = apis.Group + "/instance-network-bandwidth"
+	// LabelInstanceIPv4AddressesPerInterface is the EC2 Ipv4AddressesPerInterface value for
+	// the instance type. It bounds how many secondary addresses or /28 prefixes a launch
+	// request may attach to one network interface, at that value minus one for the primary
+	// address. Published as a label rather than as capacity because it is not a schedulable
+	// resource: vpc.amazonaws.com/PrivateIPv4Address already carries that meaning and is
+	// only advertised by the Windows VPC resource controller.
+	LabelInstanceIPv4AddressesPerInterface    = apis.Group + "/instance-ipv4-addresses-per-interface"
 	LabelInstanceGPUName                      = apis.Group + "/instance-gpu-name"
 	LabelInstanceGPUManufacturer              = apis.Group + "/instance-gpu-manufacturer"
 	LabelInstanceGPUCount                     = apis.Group + "/instance-gpu-count"

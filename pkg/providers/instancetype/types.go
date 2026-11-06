@@ -366,6 +366,7 @@ func computeRequirements(
 		scheduling.NewRequirement(v1.LabelInstanceMemory, corev1.NodeSelectorOpIn, fmt.Sprint(lo.FromPtr(info.MemoryInfo.SizeInMiB))),
 		scheduling.NewRequirement(v1.LabelInstanceEBSBandwidth, corev1.NodeSelectorOpDoesNotExist),
 		scheduling.NewRequirement(v1.LabelInstanceNetworkBandwidth, corev1.NodeSelectorOpDoesNotExist),
+		scheduling.NewRequirement(v1.LabelInstanceIPv4AddressesPerInterface, corev1.NodeSelectorOpDoesNotExist),
 		scheduling.NewRequirement(v1.LabelInstanceCategory, corev1.NodeSelectorOpDoesNotExist),
 		scheduling.NewRequirement(v1.LabelInstanceCapabilityFlex, corev1.NodeSelectorOpDoesNotExist),
 		scheduling.NewRequirement(v1.LabelInstanceFamily, corev1.NodeSelectorOpDoesNotExist),
@@ -433,6 +434,11 @@ func computeRequirements(
 	// Network bandwidth
 	if bandwidth, ok := InstanceTypeBandwidthMegabits[string(info.InstanceType)]; ok {
 		requirements[v1.LabelInstanceNetworkBandwidth].Insert(fmt.Sprint(bandwidth))
+	}
+	// Per-interface IPv4 address limit. Bounds how many secondary addresses or /28
+	// prefixes a launch request may attach to one interface.
+	if info.NetworkInfo != nil && info.NetworkInfo.Ipv4AddressesPerInterface != nil {
+		requirements[v1.LabelInstanceIPv4AddressesPerInterface].Insert(fmt.Sprint(lo.FromPtr(info.NetworkInfo.Ipv4AddressesPerInterface)))
 	}
 	// GPU Labels
 	if info.GpuInfo != nil && len(info.GpuInfo.Gpus) == 1 {

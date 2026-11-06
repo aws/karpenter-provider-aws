@@ -36,9 +36,18 @@ func ResolveNetworkInterfaces(nis []*v1.NetworkInterface) []*ResolvedNetworkInte
 	}
 	return lo.Map(nis, func(ni *v1.NetworkInterface, _ int) *ResolvedNetworkInterface {
 		return &ResolvedNetworkInterface{
-			NetworkCardIndex: ni.NetworkCardIndex,
-			DeviceIndex:      ni.DeviceIndex,
-			InterfaceType:    ni.InterfaceType,
+			NetworkCardIndex:       ni.NetworkCardIndex,
+			DeviceIndex:            ni.DeviceIndex,
+			InterfaceType:          ni.InterfaceType,
+			SecondaryIPCount:       ni.SecondaryIPCount,
+			SecondaryIPPrefixCount: ni.SecondaryIPPrefixCount,
 		}
 	})
+}
+
+// IsPrimary reports whether this interface is the one the VPC CNI uses for pod
+// addresses: device 0 on the default network card, carrying IP networking.
+func (ni *ResolvedNetworkInterface) IsPrimary() bool {
+	return ni.NetworkCardIndex == 0 && ni.DeviceIndex == 0 &&
+		ni.InterfaceType != v1.InterfaceTypeEFAOnly
 }

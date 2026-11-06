@@ -132,9 +132,16 @@ type EC2NodeClassSpec struct {
 	// NetworkInterfaces specifies the network interface configurations to be attached to provisioned instances.
 	// +kubebuilder:validation:XValidation:message="networkInterfaces must include a primary interface with interfaceType='interface'",rule="self.size() == 0 || self.exists(x, x.deviceIndex == 0 && x.networkCardIndex == 0 && x.interfaceType == 'interface')"
 	// +kubebuilder:validation:XValidation:message="networkInterfaces must not have duplicate networkCardIndex and deviceIndex pairs, and can have at most one efa device per network card",rule="self.all(x, self.filter(y, x.networkCardIndex == y.networkCardIndex && x.deviceIndex == y.deviceIndex).size() == 1 && (x.interfaceType != 'efa-only' || self.filter(y, x.networkCardIndex == y.networkCardIndex && y.interfaceType == 'efa-only').size() == 1))"
+	// +kubebuilder:validation:XValidation:message="secondaryIPCount and secondaryIPPrefixCount are mutually exclusive",rule="self.all(x, !(has(x.secondaryIPCount) && has(x.secondaryIPPrefixCount)))"
+	// +kubebuilder:validation:XValidation:message="secondaryIPCount and secondaryIPPrefixCount cannot be set on an efa-only interface",rule="self.all(x, x.interfaceType != 'efa-only' || !(has(x.secondaryIPCount) || has(x.secondaryIPPrefixCount)))"
 	// +kubebuilder:validation:MaxItems:=150
 	// +optional
 	NetworkInterfaces []*NetworkInterface `json:"networkInterfaces,omitempty"`
+	// PodNetworking configures proactive attachment of pod addresses in the launch request,
+	// sized from the scheduling simulation rather than left to the CNI to allocate
+	// reactively once the node is Ready.
+	// +optional
+	PodNetworking *PodNetworking `json:"podNetworking,omitempty"`
 	// DetailedMonitoring controls if detailed monitoring is enabled for instances that are launched
 	// +optional
 	DetailedMonitoring *bool `json:"detailedMonitoring,omitempty"`
@@ -521,6 +528,87 @@ type NetworkInterface struct {
 	// InterfaceType is the type of network interface. Valid values are "interface" and "efa-only".
 	// +kubebuilder:validation:Enum:={interface,efa-only}
 	InterfaceType InterfaceType `json:"interfaceType"`
+	// SecondaryIPCount is the number of secondary IPv4 addresses to assign to this
+	// interface in the launch request. Mutually exclusive with secondaryIPPrefixCount.
+	// +kubebuilder:validation:Minimum:=0
+	// +optional
+	SecondaryIPCount *int32 `json:"secondaryIPCount,omitempty"`
+	// SecondaryIPPrefixCount is the number of IPv4 /28 prefixes to assign to this
+	// interface in the launch request. Mutually exclusive with secondaryIPCount.
+	// +kubebuilder:validation:Minimum:=0
+	// +optional
+	SecondaryIPPrefixCount *int32 `json:"secondaryIPPrefixCount,omitempty"`
+}
+
+// PodNetworkingMode selects how many pod addresses are attached in the launch request.
+type PodNetworkingMode string
+
+const (
+	// PodNetworkingModeReactive attaches no pod addresses in the launch request. The CNI
+	// allocates them after the node reaches Ready. This is the behaviour of every release
+	// to date and is the default.
+	PodNetworkingModeReactive PodNetworkingMode = "Reactive"
+	// PodNetworkingModeSimulationSized attaches as many pod addresses in the launch request
+	// as the scheduling simulation predicts the node will need, read from
+	// NodeClaim.spec.resources.requests[pods].
+	PodNetworkingModeSimulationSized PodNetworkingMode = "SimulationSized"
+)
+
+// PodNetworkingUnit selects the address granularity used to satisfy the predicted count.
+type PodNetworkingUnit string
+
+const (
+	// PodNetworkingUnitSecondaryIP attaches individual secondary IPv4 addresses. Bounded by
+	// the instance type's secondary-IP limit on the primary interface, so it cannot cover a
+	// prediction above that limit.
+	PodNetworkingUnitSecondaryIP PodNetworkingUnit = "SecondaryIP"
+	// PodNetworkingUnitPrefix attaches IPv4 /28 prefixes, 16 addresses each. Requires both a
+	// CNI that honours launch-attached prefixes on this node and subnets with free aligned
+	// /28 blocks.
+	PodNetworkingUnitPrefix PodNetworkingUnit = "Prefix"
+)
+
+// AddressesPerIPv4Prefix is the number of addresses in an IPv4 /28.
+const AddressesPerIPv4Prefix = 16
+
+// PodNetworking configures proactive attachment of pod addresses in the launch request.
+//
+// The count is derived per NodeClaim, so a distinct count mints a distinct launch
+// template. Quantum bounds how many distinct counts a fleet can produce.
+type PodNetworking struct {
+	// Mode selects how many pod addresses are attached in the launch request.
+	// +kubebuilder:validation:Enum:={Reactive,SimulationSized}
+	// +kubebuilder:default:=Reactive
+	// +optional
+	Mode PodNetworkingMode `json:"mode,omitempty"`
+	// Unit selects the address granularity.
+	// +kubebuilder:validation:Enum:={SecondaryIP,Prefix}
+	// +kubebuilder:default:=SecondaryIP
+	// +optional
+	Unit PodNetworkingUnit `json:"unit,omitempty"`
+	// Quantum rounds the derived address count up to a multiple of this value. Raising it
+	// reduces the number of distinct launch templates, and so the number of distinct
+	// CreateFleet batches, at the cost of attaching more addresses than predicted. Ignored
+	// when unit is Prefix, where the 16-address prefix is already the quantum.
+	// +kubebuilder:validation:Minimum:=1
+	// +kubebuilder:validation:Maximum:=256
+	// +kubebuilder:default:=8
+	// +optional
+	Quantum *int32 `json:"quantum,omitempty"`
+	// HostNetworkPodAllowance is subtracted from the simulated pod count before sizing.
+	// The simulated count is a pod count: it includes hostNetwork pods, which occupy a
+	// maxPods slot but consume no address. Set this to the number of hostNetwork pods a
+	// typical node in this NodePool runs, which is usually the hostNetwork DaemonSet count.
+	// Measure it. One customer fleet ran 51.6 percent hostNetwork.
+	// +kubebuilder:validation:Minimum:=0
+	// +kubebuilder:default:=0
+	// +optional
+	HostNetworkPodAllowance *int32 `json:"hostNetworkPodAllowance,omitempty"`
+}
+
+// Enabled reports whether proactive attachment is turned on.
+func (p *PodNetworking) Enabled() bool {
+	return p != nil && p.Mode == PodNetworkingModeSimulationSized
 }
 
 // EC2NodeClass is the Schema for the EC2NodeClass API

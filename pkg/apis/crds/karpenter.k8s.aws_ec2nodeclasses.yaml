@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.19.0
   name: ec2nodeclasses.karpenter.k8s.aws
 spec:
   group: karpenter.k8s.aws
@@ -507,6 +507,20 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      secondaryIPCount:
+                        description: |-
+                          SecondaryIPCount is the number of secondary IPv4 addresses to assign to this
+                          interface in the launch request. Mutually exclusive with secondaryIPPrefixCount.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      secondaryIPPrefixCount:
+                        description: |-
+                          SecondaryIPPrefixCount is the number of IPv4 /28 prefixes to assign to this
+                          interface in the launch request. Mutually exclusive with secondaryIPCount.
+                        format: int32
+                        minimum: 0
+                        type: integer
                     required:
                       - deviceIndex
                       - interfaceType
@@ -519,6 +533,10 @@ spec:
                       rule: self.size() == 0 || self.exists(x, x.deviceIndex == 0 && x.networkCardIndex == 0 && x.interfaceType == 'interface')
                     - message: networkInterfaces must not have duplicate networkCardIndex and deviceIndex pairs, and can have at most one efa device per network card
                       rule: self.all(x, self.filter(y, x.networkCardIndex == y.networkCardIndex && x.deviceIndex == y.deviceIndex).size() == 1 && (x.interfaceType != 'efa-only' || self.filter(y, x.networkCardIndex == y.networkCardIndex && y.interfaceType == 'efa-only').size() == 1))
+                    - message: secondaryIPCount and secondaryIPPrefixCount are mutually exclusive
+                      rule: self.all(x, !(has(x.secondaryIPCount) && has(x.secondaryIPPrefixCount)))
+                    - message: secondaryIPCount and secondaryIPPrefixCount cannot be set on an efa-only interface
+                      rule: self.all(x, x.interfaceType != 'efa-only' || !(has(x.secondaryIPCount) || has(x.secondaryIPPrefixCount)))
                 placementGroupSelector:
                   description: PlacementGroupSelector defines the name or the id of the placement to resolve with the nodeclass.
                   properties:
@@ -536,6 +554,49 @@ spec:
                       rule: has(self.name) || has(self.id)
                     - message: '''name'' and ''id'' are mutually exclusive'
                       rule: '!(has(self.name) && has(self.id))'
+                podNetworking:
+                  description: |-
+                    PodNetworking configures proactive attachment of pod addresses in the launch request,
+                    sized from the scheduling simulation rather than left to the CNI to allocate
+                    reactively once the node is Ready.
+                  properties:
+                    hostNetworkPodAllowance:
+                      default: 0
+                      description: |-
+                        HostNetworkPodAllowance is subtracted from the simulated pod count before sizing.
+                        The simulated count is a pod count: it includes hostNetwork pods, which occupy a
+                        maxPods slot but consume no address. Set this to the number of hostNetwork pods a
+                        typical node in this NodePool runs, which is usually the hostNetwork DaemonSet count.
+                        Measure it. One customer fleet ran 51.6 percent hostNetwork.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    mode:
+                      default: Reactive
+                      description: Mode selects how many pod addresses are attached in the launch request.
+                      enum:
+                        - Reactive
+                        - SimulationSized
+                      type: string
+                    quantum:
+                      default: 8
+                      description: |-
+                        Quantum rounds the derived address count up to a multiple of this value. Raising it
+                        reduces the number of distinct launch templates, and so the number of distinct
+                        CreateFleet batches, at the cost of attaching more addresses than predicted. Ignored
+                        when unit is Prefix, where the 16-address prefix is already the quantum.
+                      format: int32
+                      maximum: 256
+                      minimum: 1
+                      type: integer
+                    unit:
+                      default: SecondaryIP
+                      description: Unit selects the address granularity.
+                      enum:
+                        - SecondaryIP
+                        - Prefix
+                      type: string
+                  type: object
                 role:
                   description: |-
                     Role is the AWS identity that nodes use.

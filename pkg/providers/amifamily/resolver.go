@@ -126,6 +126,12 @@ type LaunchTemplate struct {
 	// Zone constrains fleet overrides to a single AZ when set.
 	Zone               string `hash:"ignore"`
 	ConnectionTracking *v1.ConnectionTracking
+	// PreAttach is the per-NodeClaim launch-request pod-address count. It is intentionally
+	// NOT hash:"ignore": a distinct count must mint a distinct launch template, because the
+	// CreateFleet batcher hashes the whole CreateFleetInput and then executes inputs[0] on
+	// behalf of the whole batch. If two different counts shared a launch template name they
+	// would share a batch and the losers would silently launch with the winner's count.
+	PreAttach *PreAttach
 }
 
 // AMIFamily can be implemented to override the default logic for generating dynamic launch template parameters
@@ -209,6 +215,9 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 		// Reservations IDs are also included since we need to create a separate LaunchTemplate per reservation ID when
 		// launching reserved capacity. If it's a reserved capacity launch, we've already filtered the instance types
 		// further up the call stack.
+		// Proactive pod-address attachment follows the same rule: the derived count is clipped
+		// by the instance type's per-interface address limit, so instance types whose limit
+		// clips the count differently must not share a launch template.
 		type launchTemplateParams struct {
 			efaCount int
 			maxPods  int
@@ -220,6 +229,8 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 			reservationIDs           string
 			reservationType          v1.CapacityReservationType
 			reservationInterruptible bool
+			preAttachSecondaryIPs    int32
+			preAttachPrefixes        int32
 		}
 		// paramsForInstanceType computes the launch template grouping key for an instance type.
 		paramsForInstanceType := func(it *cloudprovider.InstanceType) (launchTemplateParams, error) {
@@ -271,6 +282,7 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 					fmt.Errorf("resolving systemReserved, %w", err),
 					"instance-type", it.Name)
 			}
+			preAttach := ResolvePreAttach(nodeClass, nodeClaim, it)
 			return launchTemplateParams{
 				// Shares its efa.Provider with the instance provider, which records the EFA count on the instance.
 				efaCount: lo.Ternary(
@@ -287,6 +299,9 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 				reservationIDs:           strings.Join(reservationIDs, ","),
 				reservationType:          reservationType,
 				reservationInterruptible: reservationInterruptible,
+				// Zero means "not set", which is also the correct no-op value for both counts.
+				preAttachSecondaryIPs: lo.FromPtr(preAttach.secondaryIPCount()),
+				preAttachPrefixes:     lo.FromPtr(preAttach.prefixCount()),
 			}, nil
 		}
 		paramsToInstanceTypes := map[launchTemplateParams][]*cloudprovider.InstanceType{}
@@ -300,7 +315,8 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 
 		for params, instanceTypes := range paramsToInstanceTypes {
 			reservationIDs := strings.Split(params.reservationIDs, ",")
-			resolvedTemplates = append(resolvedTemplates, r.resolveLaunchTemplates(nodeClass, nodeClaim, instanceTypes, capacityType, amiFamily, amiID, params.maxPods, params.efaCount, reservationIDs, params.reservationType, params.reservationInterruptible, options, tenancyType, placementGroupID, placementGroupPartition, deserializeResourceMap(params.resolvedKubeReserved), deserializeResourceMap(params.resolvedSystemReserved), parsedKubelet, enclaveEnabled)...)
+			preAttach := newPreAttach(params.preAttachSecondaryIPs, params.preAttachPrefixes)
+			resolvedTemplates = append(resolvedTemplates, r.resolveLaunchTemplates(nodeClass, nodeClaim, instanceTypes, capacityType, amiFamily, amiID, params.maxPods, params.efaCount, reservationIDs, params.reservationType, params.reservationInterruptible, options, tenancyType, placementGroupID, placementGroupPartition, deserializeResourceMap(params.resolvedKubeReserved), deserializeResourceMap(params.resolvedSystemReserved), parsedKubelet, enclaveEnabled, preAttach)...)
 		}
 	}
 	return resolvedTemplates, nil
@@ -378,6 +394,7 @@ func (r DefaultResolver) resolveLaunchTemplates(
 	resolvedSystemReserved map[string]string,
 	parsedKubelet *v1.ParsedKubeletConfig,
 	enclaveEnabled bool,
+	preAttach *PreAttach,
 ) []*LaunchTemplate {
 	// Copied rather than re-parsed because the fields below are mutated per launch template -- maxPods
 	// and the resolved reservations differ by instance type -- so each template needs its own copy.
@@ -478,6 +495,7 @@ func (r DefaultResolver) resolveLaunchTemplates(
 			PlacementGroupPartition:          placementGroupPartition,
 			EnclaveEnabled:                   enclaveEnabled,
 			ConnectionTracking:               nodeClass.Spec.ConnectionTracking,
+			PreAttach:                        preAttach,
 		}
 		if len(resolved.BlockDeviceMappings) == 0 {
 			resolved.BlockDeviceMappings = amiFamily.DefaultBlockDeviceMappings()
