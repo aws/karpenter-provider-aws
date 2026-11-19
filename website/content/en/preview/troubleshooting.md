@@ -694,6 +694,40 @@ If you have an EC2 instance get launched that is stuck in pending and ultimately
 
 This means that your CNI plugin is out of date. You can find instructions on how to update your plugin [here](https://docs.aws.amazon.com/eks/latest/userguide/managing-vpc-cni.html).
 
+### Node doesn't become Ready after its root volume is replaced
+
+On AL2023 AMIs without [amazon-eks-ami#2869](https://github.com/awslabs/amazon-eks-ami/pull/2869), an instance-store RAID0 array (`instanceStorePolicy: RAID0`) isn't reassembled after [`amiDriftPolicy: ReplaceRootVolume`]({{<ref "./concepts/nodeclasses#specamidriftpolicy" >}}) replaces the root volume, so the node doesn't rejoin the cluster ([amazon-eks-ami#2867](https://github.com/awslabs/amazon-eks-ami/issues/2867)).
+Karpenter deletes the NodeClaim when the reboot doesn't complete in time.
+Move to an AMI with the fix, or add this to the EC2NodeClass `userData` on older AMIs:
+
+```bash
+#cloud-boothook
+#!/bin/bash
+set -euo pipefail
+MD_CONFIG=/.aws/mdadm.conf
+if mdadm --detail --scan 2>/dev/null | grep -q "ARRAY" && [ ! -s "$MD_CONFIG" ]; then
+  mkdir -p "$(dirname "$MD_CONFIG")"
+  mdadm --detail --scan > "$MD_CONFIG"
+fi
+```
+
+### Root volumes left behind after a failed root volume replacement
+
+If a root volume replacement task fails partway through, EC2 can put the original root volume back on the instance with `DeleteOnTermination=false`.
+Karpenter then replaces the node on its next drift check, and the original root volume stays behind as an `available` volume after the instance terminates.
+Karpenter does not delete these volumes, so monitor for them if you use [`amiDriftPolicy: ReplaceRootVolume`]({{<ref "./concepts/nodeclasses#specamidriftpolicy" >}}).
+Karpenter tags the volumes it launches with the cluster and NodePool tags, so you can find them with:
+
+```bash
+aws ec2 describe-volumes \
+  --filters Name=status,Values=available \
+    "Name=tag:kubernetes.io/cluster/${CLUSTER_NAME},Values=owned" \
+    Name=tag-key,Values=karpenter.sh/nodepool \
+  --query 'Volumes[].[VolumeId,CreateTime]' --output text
+```
+
+Delete a volume once you no longer need its data.
+
 ### Node terminates before ready on failed encrypted EBS volume
 
 If you are using a custom launch template and an encrypted EBS volume, the IAM principal launching the node may not have sufficient permissions to use the KMS customer managed key (CMK) for the EC2 EBS root volume.
