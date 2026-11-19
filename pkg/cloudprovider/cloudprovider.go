@@ -22,6 +22,7 @@ import (
 	"time"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -341,9 +342,19 @@ func (c *CloudProvider) replaceRootVolume(ctx context.Context, nodeClaim *karpv1
 	if imageID == "" {
 		return cloudprovider.NewNodeRebootFailedError(fmt.Errorf("no ami is compatible with the instance type"))
 	}
+	// The drain can end long after GetDriftStatus decided, so the drift is checked again before acting on it.
+	driftStatus, err := c.driftStatus(ctx, nodeClaim, nodeClass)
+	switch {
+	// A retry after a restart joins the running task.
+	case cloudprovider.IsDriftOperationInProgressError(err):
+	case err != nil:
+		return fmt.Errorf("checking drift, %w", err)
 	// The drift is already resolved, so a plain reboot completes the reboot without replacing the root volume.
-	if imageID == nodeClaim.Status.ImageID {
+	case driftStatus.Action == cloudprovider.NoOp:
 		return c.instanceProvider.Reboot(ctx, id, operationID)
+	// The node is already drained, so failing the reboot deletes the NodeClaim and provisioning replaces it.
+	case driftStatus.Action != cloudprovider.Reboot:
+		return cloudprovider.NewNodeRebootFailedError(serrors.Wrap(fmt.Errorf("drift can no longer be resolved in place"), "reason", driftStatus.Reason))
 	}
 	tags, err := utils.GetTags(nodeClass, nodeClaim, options.FromContext(ctx).ClusterName)
 	if err != nil {
@@ -379,14 +390,7 @@ func (c *CloudProvider) GetDriftStatus(ctx context.Context, nodeClaim *karpv1.No
 		}
 		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, fmt.Errorf("resolving nodeclass, %w", err)
 	}
-	driftReason, err := c.isNodeClassDrifted(ctx, nodeClaim, nodeClass)
-	if err != nil {
-		return cloudprovider.DriftStatus{}, err
-	}
-	if driftReason == "" {
-		return cloudprovider.DriftStatus{}, nil
-	}
-	return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: driftReason}, nil
+	return c.driftStatus(ctx, nodeClaim, nodeClass)
 }
 
 // Name returns the CloudProvider implementation name.
