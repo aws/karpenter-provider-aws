@@ -51,6 +51,7 @@ const (
 	ReasonNodeNotFound             = "NodeNotFound"
 	ReasonInstanceNotRunning       = "InstanceNotRunning"
 	ReasonKubernetesVersionChanged = "KubernetesVersionChanged"
+	ReasonTaskFailed               = "RootVolumeReplacementFailed"
 )
 
 const (
