@@ -34,7 +34,7 @@ const (
 	defaultLaunchTemplateNamePrefix = "karpenter.k8s.aws"
 )
 
-// The tag-key vars hold DefaultTagKeys until a binary registers its own. They aren't derived from label vars: a tag
+// The tag-key vars hold DefaultTagKeys until Register writes a binary's own. They aren't derived from label vars: a tag
 // key and a label key may be equal upstream and differ in a downstream build.
 var (
 	NodePoolTagKey           = defaultNodePoolTagKey
@@ -53,6 +53,14 @@ func DefaultTagKeys() TagKeys {
 		EKSClusterName:           defaultEKSClusterNameTagKey,
 		LaunchTemplateNamePrefix: defaultLaunchTemplateNamePrefix,
 	}
+}
+
+func registerTagKeys(k TagKeys) {
+	NodePoolTagKey = k.NodePool
+	NodeClassTagKey = k.NodeClass
+	NodeClaimTagKey = k.NodeClaim
+	EKSClusterNameTagKey = k.EKSClusterName
+	LaunchTemplateNamePrefix = k.LaunchTemplateNamePrefix
 }
 
 // RestrictedTagPatterns returns the patterns of the tag keys an EC2NodeClass may not set. It's computed from the

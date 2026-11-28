@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
+	"sigs.k8s.io/karpenter/pkg/labels"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	coretest "sigs.k8s.io/karpenter/pkg/test"
 
@@ -83,6 +84,8 @@ func (f *FakeFieldIndexer) IndexField(_ context.Context, _ client.Object, _ stri
 }
 
 func main() {
+	// Instance types read the label registry; tag keys and reserved capacity labels aren't used, so not v1.Register.
+	lo.Must0(labels.Register(v1.LabelOptions()...))
 	flag.Parse()
 	if flag.NArg() != 1 {
 		log.Fatalf("Usage: %s path/to/markdown.md", os.Args[0])

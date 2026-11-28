@@ -24,7 +24,8 @@ import (
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	coretest "sigs.k8s.io/karpenter/pkg/test"
+
+	"github.com/aws/karpenter-provider-aws/pkg/test/registration"
 )
 
 // White-box coverage for getCapacityType with the capacity/availability decoupling: a full-but-healthy reservation
@@ -64,13 +65,6 @@ var _ = Describe("getCapacityType (reserved capacity decoupled)", func() {
 
 const onDemandAlt = "on-demand-alt"
 
-func registerOnDemandAlt() {
-	Expect(cloudprovider.SetCapacityTypeClassResolver(cloudprovider.DefaultCapacityTypeClasses.With(cloudprovider.CapacityTypeClasses{
-		onDemandAlt: cloudprovider.CapacityTypeClassOnDemand,
-	}))).To(Succeed())
-	DeferCleanup(coretest.ResetCapacityTypeClasses)
-}
-
 var _ = Describe("getCapacityType (additional on-demand class capacity types)", func() {
 	// instanceType returns an instance type with an offering of each given capacity type in zone z-1.
 	instanceType := func(launchable map[string]bool) *cloudprovider.InstanceType {
@@ -93,7 +87,7 @@ var _ = Describe("getCapacityType (additional on-demand class capacity types)", 
 			{Key: karpv1.CapacityTypeLabelKey, Operator: corev1.NodeSelectorOpIn, Values: capacityTypes},
 		}}}
 	}
-	BeforeEach(registerOnDemandAlt)
+	BeforeEach(func() { registration.OnDemandClassCapacityTypes(onDemandAlt) })
 
 	It("chooses the additional capacity type when it's the only one allowed", func() {
 		Expect(getCapacityType(nodeClaim(onDemandAlt), []*cloudprovider.InstanceType{instanceType(map[string]bool{onDemandAlt: true})})).To(Equal(onDemandAlt))
@@ -126,7 +120,7 @@ func (fixedAllocationStrategies) SpotAllocationStrategy(_ context.Context, _ *ka
 }
 
 var _ = Describe("CreateFleetInputBuilder", func() {
-	BeforeEach(registerOnDemandAlt)
+	BeforeEach(func() { registration.OnDemandClassCapacityTypes(onDemandAlt) })
 
 	It("should launch an additional on-demand class capacity type as on-demand", func() {
 		input := NewCreateFleetInputBuilder(onDemandAlt, nil, nil).Build(context.Background(), &karpv1.NodeClaim{})

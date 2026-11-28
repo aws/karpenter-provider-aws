@@ -34,6 +34,9 @@ import (
 )
 
 func main() {
+	// AWS kwok applies pkg/apis/crds, the AWS CRDs generated from v1.LabelOptions(), which don't restrict
+	// karpenter.kwok.sh, so its Go policy is intentionally stricter than admission for that domain.
+	lo.Must0(v1.Register(operator.LabelOptions(), v1.DefaultTagKeys()))
 	ctx, op := operator.NewOperator(coreoperator.NewOperator())
 
 	kwokAWSCloudProvider := cloudprovider.New(

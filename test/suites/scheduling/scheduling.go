@@ -36,6 +36,7 @@ import (
 
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
+	karplabels "sigs.k8s.io/karpenter/pkg/labels"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 
@@ -88,7 +89,7 @@ func RegisterTests(minValuesPolicy options.MinValuesPolicy) bool {
 				return
 			}
 			// Ensure that we're exercising all well known labels
-			Expect(lo.Keys(selectors)).To(ContainElements(append(karpv1.WellKnownLabels.UnsortedList(), lo.Keys(karpv1.NormalizedLabels)...)))
+			Expect(lo.Keys(selectors)).To(ContainElements(append(karplabels.WellKnown().UnsortedList(), lo.Keys(karplabels.Aliases())...)))
 		})
 
 		It("should apply annotations to the node", func() {
@@ -109,6 +110,7 @@ func RegisterTests(minValuesPolicy options.MinValuesPolicy) bool {
 					// Well Known
 					karpv1.NodePoolLabelKey:        NodePool.Name,
 					corev1.LabelInstanceTypeStable: "c5.large",
+					v1.LabelNodeClass:              NodeClass.Name,
 					// Well Known to AWS
 					v1.LabelInstanceHypervisor:                "nitro",
 					v1.LabelInstanceCategory:                  "c",

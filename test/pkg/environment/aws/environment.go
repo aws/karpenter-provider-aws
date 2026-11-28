@@ -41,11 +41,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/env"
-
-	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/labels"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
@@ -56,7 +54,6 @@ import (
 
 func init() {
 	lo.Must0(v1beta1.AddToScheme(scheme.Scheme)) // add scheme for the security group policy CRD
-	karpv1.NormalizedLabels = lo.Assign(karpv1.NormalizedLabels, map[string]string{"topology.ebs.csi.aws.com/zone": corev1.LabelTopologyZone})
 }
 
 var WindowsDefaultImage = "mcr.microsoft.com/oss/kubernetes/pause:3.9"
@@ -98,7 +95,13 @@ type ZoneInfo struct {
 	ZoneType string
 }
 
-func NewEnvironment(t *testing.T) *Environment {
+// NewEnvironment registers labelOptions and tagKeys, the label policy and tag keys of the Karpenter controller under
+// test, with v1.Register, and connects to the cluster. Expectations that simulate scheduling read the label registry,
+// so it is registered once per test process.
+func NewEnvironment(t *testing.T, labelOptions []labels.Option, tagKeys v1.TagKeys) *Environment {
+	if err := v1.Register(labelOptions, tagKeys); err != nil {
+		t.Fatalf("registering label options and tag keys: %v", err)
+	}
 	env := common.NewEnvironment(t)
 	cfg := lo.Must(config.LoadDefaultConfig(env.Context))
 
