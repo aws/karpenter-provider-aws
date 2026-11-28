@@ -190,6 +190,7 @@ verify: tidy download ## Verify code. Includes dependencies, linting, formatting
 	# instead of the post-merge DryRunGen drift check.
 	KARPENTER_CORE_DIR=$(KARPENTER_CORE_DIR) $(WITH_GOFLAGS) ./hack/docgen.sh metrics annotations
 	$(foreach dir,$(MOD_DIRS),cd $(dir) && golangci-lint run $(newline))
+	go run sigs.k8s.io/karpenter/hack/tools/labelsbind/cmd/labelsbind ./...
 	@git diff --quiet ||\
 		{ echo "New file modification detected in the Git working tree. Please check in before commit."; git --no-pager diff --name-only | uniq | awk '{print "  - " $$0}'; \
 		if [ "${CI}" = true ]; then\
