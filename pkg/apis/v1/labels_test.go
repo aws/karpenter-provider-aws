@@ -19,10 +19,13 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/labels"
+	coretest "sigs.k8s.io/karpenter/pkg/test"
 
 	"github.com/aws/karpenter-provider-aws/pkg/apis"
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
@@ -76,5 +79,20 @@ var _ = Describe("Register", func() {
 		Expect(v1.LabelNodeClass).To(Equal(domain + "/ec2nodeclass"))
 		Expect(v1.NodeClassTagKey).To(Equal(apis.Group + "/ec2nodeclass"))
 		Expect(registration.CurrentTagKeys()).To(Equal(v1.DefaultTagKeys()))
+	})
+})
+
+// NodeClaims have no runtime validation in Go, so admission is their only label check. Like NodePools, it leaves
+// eks.amazonaws.com open for a co-installed EKS Auto Mode.
+var _ = Describe("NodeClaim CEL/Validation", func() {
+	nodeClaim := func(key string) *karpv1.NodeClaim {
+		return coretest.NodeClaim(karpv1.NodeClaim{Spec: karpv1.NodeClaimSpec{
+			NodeClassRef: &karpv1.NodeClassReference{Group: apis.Group, Kind: "EC2NodeClass", Name: "default"},
+			Requirements: []karpv1.NodeSelectorRequirementWithMinValues{{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"auto"}}},
+		}})
+	}
+	It("should admit eks.amazonaws.com keys, but not unregistered keys in the AWS domain", func() {
+		Expect(env.Client.Create(ctx, nodeClaim("eks.amazonaws.com/compute-type"))).To(Succeed())
+		Expect(env.Client.Create(ctx, nodeClaim(apis.Group+"/unknown"))).To(MatchError(ContainSubstring(`label domain "karpenter.k8s.aws" is restricted`)))
 	})
 })
