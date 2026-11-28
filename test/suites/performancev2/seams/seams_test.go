@@ -120,7 +120,7 @@ func provider(levels perf.Levels, mutate ...func(*perf.Provider)) *perf.Provider
 // fakeScenario runs one zero-pod phase that lasts a few sample periods, so the source scrapes several times.
 func fakeScenario(name string, check func(*perf.Result)) perf.Scenario {
 	return perf.Scenario{
-		Name: name, Vectors: map[perf.Vector]int{perf.VectorPods: 10},
+		Name: name, Question: "Does the AWS plugin wire into the suite?", Vectors: map[perf.Vector]int{perf.VectorPods: 10},
 		Phases: []perf.PhaseSpec{{Name: "scaleOut"}},
 		Run: func(r *perf.Run) {
 			ph := r.StartPhase("scaleOut")
@@ -165,7 +165,7 @@ var _ = perf.Suite(func() *perf.Provider {
 // The plugin's TimeoutScale stretches the scenarios' waits.
 var _ = perf.Suite(func() *perf.Provider {
 	return provider(perf.Levels{"timeouts/scaleOut": {}})
-}, perf.Scenario{Name: "timeouts", Vectors: map[perf.Vector]int{perf.VectorPods: 1}, Phases: []perf.PhaseSpec{{Name: "scaleOut"}},
+}, perf.Scenario{Name: "timeouts", Question: "Does the AWS plugin stretch the suite's timeouts?", Vectors: map[perf.Vector]int{perf.VectorPods: 1}, Phases: []perf.PhaseSpec{{Name: "scaleOut"}},
 	Run: func(r *perf.Run) {
 		Expect(r.Provider.TimeoutScale).To(BeNumerically(">", 1))
 		r.Create(r.NodeClass, r.NodePool) // the fake API server never marks the NodePool Ready
