@@ -15,8 +15,6 @@ limitations under the License.
 package v1
 
 import (
-	"fmt"
-	"regexp"
 	"strconv"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -26,7 +24,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
-	coreapis "sigs.k8s.io/karpenter/pkg/apis"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
 	"github.com/aws/karpenter-provider-aws/pkg/apis"
@@ -111,15 +108,6 @@ var (
 	RestrictedLabelDomains = []string{
 		apis.Group,
 	}
-	RestrictedTagPatterns = []*regexp.Regexp{
-		// Adheres to cluster name pattern matching as specified in the API spec
-		// https://docs.aws.amazon.com/eks/latest/APIReference/API_CreateCluster.html
-		regexp.MustCompile(`^kubernetes\.io/cluster/[0-9A-Za-z][A-Za-z0-9\-_]*$`),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(NodePoolTagKey))),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(EKSClusterNameTagKey))),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(NodeClassTagKey))),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(NodeClaimTagKey))),
-	}
 	AMIFamilyBottlerocket                          = "Bottlerocket"
 	AMIFamilyAL2                                   = "AL2"
 	AMIFamilyAL2023                                = "AL2023"
@@ -184,12 +172,7 @@ var (
 	AnnotationInstanceProfile                = apis.Group + "/instance-profile-name"
 	AnnotationNVIDIAConsumableCapacity       = apis.Group + "/nvidia-consumable-capacity"
 
-	NodeClaimTagKey          = coreapis.Group + "/nodeclaim"
-	NameTagKey               = "Name"
-	NodePoolTagKey           = karpv1.NodePoolLabelKey
-	NodeClassTagKey          = LabelNodeClass
-	LaunchTemplateNamePrefix = apis.Group
-	EKSClusterNameTagKey     = "eks:eks-cluster-name"
+	NameTagKey = "Name"
 )
 
 var trueValue = strconv.FormatBool(true)
