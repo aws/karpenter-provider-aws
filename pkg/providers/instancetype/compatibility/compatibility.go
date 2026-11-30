@@ -64,10 +64,6 @@ func (c *Checker) IsCompatible(info ec2types.InstanceTypeInfo) bool {
 	return true
 }
 
-func IsCompatibleWithNodeClass(info ec2types.InstanceTypeInfo, nodeClass NodeClass, pg *placementgroup.PlacementGroup) bool {
-	return NewChecker(nodeClass, pg).IsCompatible(info)
-}
-
 type amiFamilyCheck struct {
 	amiFamily string
 }

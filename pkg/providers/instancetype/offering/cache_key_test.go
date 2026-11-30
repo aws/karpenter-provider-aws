@@ -71,7 +71,7 @@ func TestCacheKeyCoversCompatibilityInputs(t *testing.T) {
 				continue
 			}
 			for _, info := range infos {
-				if compatibility.IsCompatibleWithNodeClass(info, first.nodeClass, nil) != compatibility.IsCompatibleWithNodeClass(info, v.nodeClass, nil) {
+				if compatibility.NewChecker(first.nodeClass, nil).IsCompatible(info) != compatibility.NewChecker(v.nodeClass, nil).IsCompatible(info) {
 					t.Errorf("%s and %s share a cache key but disagree on %s", first.name, v.name, info.InstanceType)
 				}
 			}
