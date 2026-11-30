@@ -407,6 +407,14 @@ var _ = Describe("Offering cache invalidation", func() {
 		),
 	)
 
+	It("should share a cache entry between AMI families that do not change compatibility", func() {
+		it, info := newInstanceType("m5.large")
+		for _, family := range []string{v1.AMIFamilyBottlerocket, v1.AMIFamilyAL2, v1.AMIFamilyUbuntu} {
+			resolve(resolveState{nodeClass: newNodeClass(func(nc *v1.EC2NodeClass) { nc.Spec.AMIFamily = lo.ToPtr(family) }), instanceType: it, info: info})
+		}
+		Expect(offeringCache.ItemCount()).To(Equal(1))
+	})
+
 	It("should reuse the cached entry when nothing changes", func() {
 		it, info := newInstanceType("m5.large")
 		resolve(resolveState{nodeClass: newNodeClass(), instanceType: it, info: info})
