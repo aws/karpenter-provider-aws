@@ -415,6 +415,20 @@ var _ = Describe("Offering cache invalidation", func() {
 		Expect(offeringCache.ItemCount()).To(Equal(1))
 	})
 
+	It("should not serve a pre-ICE entry to one NodeClass after another NodeClass rebuilt", func() {
+		it, info := newInstanceType("m5.large")
+		ncA := newNodeClass()
+		// A different subnet in zone A gives NodeClass B its own cache entry for the same instance type.
+		ncB := newNodeClass(func(nc *v1.EC2NodeClass) { nc.Status.Subnets[0].ID = "subnet-a2" })
+		warm(resolveState{nodeClass: ncA, instanceType: it, info: info})
+		warm(resolveState{nodeClass: ncB, instanceType: it, info: info})
+		Expect(offeringCache.ItemCount()).To(Equal(2))
+
+		unavailableOfferings.MarkUnavailable(ctx, ec2types.InstanceType(it.Name), zoneA, karpv1.CapacityTypeOnDemand, map[string]string{"reason": "test"})
+		Expect(offeringFor(resolve(resolveState{nodeClass: ncB, instanceType: it, info: info}), zoneA, karpv1.CapacityTypeOnDemand).Available).To(BeFalse())
+		Expect(offeringFor(resolve(resolveState{nodeClass: ncA, instanceType: it, info: info}), zoneA, karpv1.CapacityTypeOnDemand).Available).To(BeFalse())
+	})
+
 	It("should reuse the cached entry when nothing changes", func() {
 		it, info := newInstanceType("m5.large")
 		resolve(resolveState{nodeClass: newNodeClass(), instanceType: it, info: info})

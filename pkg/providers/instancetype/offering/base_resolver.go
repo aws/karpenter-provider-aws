@@ -17,7 +17,6 @@ package offering
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/mitchellh/hashstructure/v2"
@@ -42,12 +41,11 @@ import (
 // BaseResolver resolves base offerings (on-demand and spot) with caching.
 // It is the first resolver in the chain and generates offerings from scratch.
 type BaseResolver struct {
-	PricingProvider                pricing.Provider
-	UnavailableOfferings           *awscache.UnavailableOfferings
-	LastUnavailableOfferingsSeqNum *sync.Map // instance type -> seqNum
-	Cache                          *cache.Cache
-	ZonalshiftProvider             arczonalshiftProvider.Provider
-	GetOverlayPrice                func(ctx context.Context, instanceTypeName string) (float64, bool)
+	PricingProvider      pricing.Provider
+	UnavailableOfferings *awscache.UnavailableOfferings
+	Cache                *cache.Cache
+	ZonalshiftProvider   arczonalshiftProvider.Provider
+	GetOverlayPrice      func(ctx context.Context, instanceTypeName string) (float64, bool)
 }
 
 //nolint:gocyclo
@@ -71,21 +69,18 @@ func (r *BaseResolver) ResolveOfferings(
 	// In the event it is not, we mark the offering as unavailable.
 	isCompatibleWithNodeClass := compatibility.IsCompatibleWithNodeClass(instanceTypeInfo, nodeClass, pg)
 
-	// If the sequence number has changed for the unavailable offerings, we know that we can't use the previously cached value
-	lastSeqNum, ok := r.LastUnavailableOfferingsSeqNum.Load(ec2types.InstanceType(it.Name))
-	if !ok {
-		lastSeqNum = 0
-	}
+	// An entry built before the unavailable-offerings sequence number last moved is stale. The number is
+	// stored with the entry because entries are per NodeClass while the number is per instance type.
 	seqNum := r.UnavailableOfferings.SeqNum(ec2types.InstanceType(it.Name))
 	cacheKey := keyBuilder.cacheKeyFromInstanceType(it)
-	if ofs, ok := r.Cache.Get(cacheKey); ok && lastSeqNum == seqNum {
-		offerings = append(offerings, ofs.([]*cloudprovider.Offering)...)
+	if entry, ok := r.Cache.Get(cacheKey); ok && entry.(cachedOfferings).seqNum == seqNum {
+		offerings = append(offerings, entry.(cachedOfferings).offerings...)
 	} else {
 		var pgOpts []awscache.UnavailableOfferingsOption
 		if pg != nil {
 			pgOpts = append(pgOpts, awscache.WithPlacementGroup(pg.ID))
 		}
-		var cachedOfferings []*cloudprovider.Offering
+		var newOfferings []*cloudprovider.Offering
 		for zone := range allZones {
 			var subnetIDs []string
 			isZonalShifted := false
@@ -145,14 +140,18 @@ func (r *BaseResolver) ResolveOfferings(
 				if zonefound {
 					offering.Requirements.Add(scheduling.NewRequirement(v1.LabelTopologyZoneID, corev1.NodeSelectorOpIn, zonalInfo.ZoneID))
 				}
-				cachedOfferings = append(cachedOfferings, offering)
+				newOfferings = append(newOfferings, offering)
 			}
 		}
-		r.Cache.SetDefault(cacheKey, cachedOfferings)
-		r.LastUnavailableOfferingsSeqNum.Store(ec2types.InstanceType(it.Name), seqNum)
-		offerings = append(offerings, cachedOfferings...)
+		r.Cache.SetDefault(cacheKey, cachedOfferings{seqNum: seqNum, offerings: newOfferings})
+		offerings = append(offerings, newOfferings...)
 	}
 	return offerings
+}
+
+type cachedOfferings struct {
+	seqNum    uint64
+	offerings []*cloudprovider.Offering
 }
 
 // capacityTypesKey is used as a map key for pre-computed capacity type hashes.
