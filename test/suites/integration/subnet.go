@@ -128,6 +128,7 @@ func registerSubnet() bool {
 		})
 
 		It("should have the NodeClass status for subnets", func() {
+			useResourceIDSelectors(NodeClass, Env)
 			Env.ExpectCreated(NodeClass)
 			EventuallyExpectSubnets(Env, NodeClass)
 			ExpectStatusConditions(Env, Env.Client, 1*time.Minute, NodeClass, status.Condition{Type: v1.ConditionTypeSubnetsReady, Status: metav1.ConditionTrue})
@@ -201,8 +202,8 @@ func EventuallyExpectSubnets(env *aws.Environment, nodeClass *v1.EC2NodeClass) {
 	Eventually(func(g Gomega) {
 		temp := &v1.EC2NodeClass{}
 		g.Expect(env.Client.Get(env, client.ObjectKeyFromObject(nodeClass), temp)).To(Succeed())
-		g.Expect(sets.New(lo.Map(temp.Status.Subnets, func(s v1.Subnet, _ int) string {
+		g.Expect(lo.Map(temp.Status.Subnets, func(s v1.Subnet, _ int) string {
 			return s.ID
-		})...).Equal(ids)).To(BeTrue())
+		})).To(ConsistOf(sets.List(ids)))
 	}).WithTimeout(10 * time.Second).Should(Succeed())
 }
