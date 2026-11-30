@@ -1390,6 +1390,7 @@ var (
 		"r8idn.metal-48xl":     300000,
 		"r8in.48xlarge":        300000,
 		"r8in.metal-48xl":      300000,
+		"u8inh-48tb.516xlarge": 300000,
 		"g7.24xlarge":          350000,
 		"c8gb.48xlarge":        400000,
 		"c8gb.metal-48xl":      400000,
@@ -1440,6 +1441,7 @@ var (
 		"p6e-gb200.36xlarge":   3200000,
 		"trn2.48xlarge":        3200000,
 		"trn2u.48xlarge":       3200000,
+		"trn3.48xlarge":        3200000,
 		"p6-b300.48xlarge":     6400000,
 	}
 )
