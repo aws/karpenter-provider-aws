@@ -39,7 +39,6 @@ import (
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
-	"github.com/aws/karpenter-provider-aws/test/pkg/environment/common"
 )
 
 var Env *aws.Environment
@@ -315,10 +314,10 @@ func RegisterTests() bool {
 			roleName := fmt.Sprintf("KarpenterNodeRole-%s", Env.ClusterName)
 
 			for _, name := range []string{instanceProfileName, instanceProfileDriftName} {
-				Env.ExpectInstanceProfileCreated(name, roleName)
 				DeferCleanup(func() {
-					Env.ExpectInstanceProfileDeleted(name, roleName)
+					Env.ExpectInstanceProfileDeleted(name)
 				})
+				Env.ExpectInstanceProfileCreated(name, roleName)
 			}
 			NodeClass.Spec.Role = ""
 			NodeClass.Spec.InstanceProfile = lo.ToPtr(instanceProfileName)
@@ -359,10 +358,10 @@ func RegisterTests() bool {
 
 			// Change role
 			secondRoleName := fmt.Sprintf("KarpenterNodeRole-%s-%s", Env.ClusterName, uuid.New().String()[:8])
-			Env.EventuallyExpectNodeRoleCreated(secondRoleName)
 			DeferCleanup(func() {
 				Env.ExpectNodeRoleDeleted(secondRoleName)
 			})
+			Env.EventuallyExpectNodeRoleCreated(secondRoleName)
 
 			NodeClass.Spec.Role = secondRoleName
 			Env.ExpectCreatedOrUpdated(NodeClass)
@@ -643,8 +642,7 @@ func RegisterTests() bool {
 				Expect(node.Labels).To(HaveKeyWithValue(v1.LabelCapacityReservationID, capacityReservationID))
 
 				// Hold the node so the window between the drifted nodeclaim's deletion and its refill stays observable
-				node.Finalizers = append(node.Finalizers, common.TestingFinalizer)
-				Env.ExpectUpdated(node)
+				Env.ExpectTestingFinalizerAdded(node)
 				NodeClass.Spec.Tags = lo.Assign(NodeClass.Spec.Tags, map[string]string{"test-key": "test-value"})
 				Env.ExpectUpdated(NodeClass)
 

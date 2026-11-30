@@ -126,9 +126,9 @@ controller:
     # -- Repository path to the controller image.
     repository: public.ecr.aws/karpenter/controller
     # -- Tag of the controller image.
-    tag: 1.15.2
+    tag: 1.15.3
     # -- SHA256 digest of the controller image.
-    digest: sha256:4a7dc37f85ad8987ece1cf5df55e607aa17a879a6faa76f5258c5bf182fbdfff
+    digest: sha256:37ae6d1349563d71c2fae7de721dece50b5cf9701e48aa4646f95be7297b4814
   # -- Additional environment variables for the controller pod.
   env: []
   # - name: AWS_REGION
@@ -199,6 +199,9 @@ settings:
   clusterName: ""
   # -- Cluster endpoint. If not set, will be discovered during startup (EKS only).
   clusterEndpoint: ""
+  # -- pricingEndpointRegion is ALPHA. AWS region containing the Price List Query API endpoint. If not set, Karpenter selects an endpoint region based on the cluster region.
+  # This does not change the region for which prices are retrieved and has no effect when isolatedVPC is enabled.
+  pricingEndpointRegion: ""
   # -- If true then assume we can't reach AWS services which don't have a VPC endpoint.
   # This also has the effect of disabling look-ups to the AWS pricing endpoint.
   isolatedVPC: false
