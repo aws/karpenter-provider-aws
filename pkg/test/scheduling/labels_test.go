@@ -52,21 +52,48 @@ var _ = Describe("Well-known label coverage", func() {
 		}
 		// These labels are exercised by dedicated scheduling specs that create cloud
 		// resources, rather than the shared selector table.
-		exemptions := map[string]string{
-			v1.LabelCapacityReservationID:            "the reservation-ID spec creates an ODCR and selects its discovered ID",
-			v1.LabelCapacityReservationType:          "the reservation-type spec creates an ODCR and constrains the reserved instance type",
-			v1.LabelCapacityReservationInterruptible: "the interruptibility table creates both ODCR and IODCR capacity",
-			v1.LabelPlacementGroupID:                 "the placement-group spec creates a group and verifies its discovered ID on the node",
-			v1.LabelPlacementGroupPartition:          "the placement-group spec creates a partition group and selects partition 5",
+		exemptions := map[string]struct {
+			spec   string
+			marker string
+			reason string
+		}{
+			v1.LabelCapacityReservationID: {
+				"should schedule against a specific reservation ID",
+				"LabelCapacityReservationID",
+				"the reservation-ID spec creates an ODCR and selects its discovered ID",
+			},
+			v1.LabelCapacityReservationType: {
+				"should schedule against a specific reservation type",
+				"LabelCapacityReservationType",
+				"the reservation-type spec creates an ODCR and constrains the reserved instance type",
+			},
+			v1.LabelCapacityReservationInterruptible: {
+				"should schedule against a specific reservation interruptibiltiy",
+				"LabelCapacityReservationInterruptible",
+				"the interruptibility table creates both ODCR and IODCR capacity",
+			},
+			v1.LabelPlacementGroupID: {
+				"should launch an instance into a partition placement group targeting a specific partition",
+				"LabelPlacementGroupID",
+				"the placement-group spec creates a group and verifies its discovered ID on the node",
+			},
+			v1.LabelPlacementGroupPartition: {
+				"should launch an instance into a partition placement group targeting a specific partition",
+				"LabelPlacementGroupPartition",
+				"the placement-group spec creates a partition group and selects partition 5",
+			},
 		}
+		markers := dedicatedCoverageMarkers(schedulingSpecSource())
 		required := karpv1.WellKnownLabels.Clone()
 		for key := range karpv1.NormalizedLabels {
 			required.Insert(key)
 		}
-		for key, reason := range exemptions {
-			Expect(reason).ToNot(BeEmpty(), "exemption for %q must explain its dedicated coverage", key)
+		for key, exemption := range exemptions {
+			Expect(exemption.reason).ToNot(BeEmpty(), "exemption for %q must explain its dedicated coverage", key)
 			Expect(required.Has(key)).To(BeTrue(), "exemption for %q is stale", key)
 			Expect(covered.Has(key)).To(BeFalse(), "exemption for %q is already covered by the shared table", key)
+			Expect(markers[exemption.spec].Has(exemption.marker)).To(BeTrue(),
+				"exemption for %q requires a coverage marker in %q", key, exemption.spec)
 			covered.Insert(key)
 		}
 		Expect(sets.List(required.Difference(covered))).To(BeEmpty(),
@@ -74,10 +101,7 @@ var _ = Describe("Well-known label coverage", func() {
 	})
 
 	It("should use every shared selector case in the scheduling specs", func() {
-		_, filename, _, ok := runtime.Caller(0)
-		Expect(ok).To(BeTrue())
-		source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(filepath.Dir(filename), "../../../test/suites/scheduling/scheduling.go"), nil, 0)
-		Expect(err).ToNot(HaveOccurred())
+		source := schedulingSpecSource()
 		used := map[string]sets.Set[string]{"Selectors": sets.New[string](), "Requirements": sets.New[string]()}
 		ast.Inspect(source, func(node ast.Node) bool {
 			index, ok := node.(*ast.IndexExpr)
@@ -121,3 +145,71 @@ var _ = Describe("Well-known label coverage", func() {
 		Expect(sets.List(used["Requirements"])).To(ConsistOf(sets.List(requirements)), "requirement cases must have matching e2e consumers")
 	})
 })
+
+func schedulingSpecSource() *ast.File {
+	_, filename, _, ok := runtime.Caller(0)
+	Expect(ok).To(BeTrue())
+	source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(filepath.Dir(filename), "../../../test/suites/scheduling/scheduling.go"), nil, 0)
+	Expect(err).ToNot(HaveOccurred())
+	return source
+}
+
+// A marker is a direct selectors.Insert(v1.Label...) call in the named spec
+// body. This checks explicit coverage bookkeeping, not actual AWS execution.
+func dedicatedCoverageMarkers(source *ast.File) map[string]sets.Set[string] {
+	markers := map[string]sets.Set[string]{}
+	ast.Inspect(source, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		spec, ok := call.Fun.(*ast.Ident)
+		if !ok || (spec.Name != "It" && spec.Name != "DescribeTable") {
+			return true
+		}
+		title, ok := call.Args[0].(*ast.BasicLit)
+		if !ok || title.Kind != token.STRING {
+			return true
+		}
+		body, ok := call.Args[1].(*ast.FuncLit)
+		if !ok {
+			return true
+		}
+		name, err := strconv.Unquote(title.Value)
+		Expect(err).ToNot(HaveOccurred())
+		labels := sets.New[string]()
+		for _, stmt := range body.Body.List {
+			expr, ok := stmt.(*ast.ExprStmt)
+			if !ok {
+				continue
+			}
+			insert, ok := expr.X.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			method, ok := insert.Fun.(*ast.SelectorExpr)
+			if !ok || method.Sel.Name != "Insert" {
+				continue
+			}
+			tracker, ok := method.X.(*ast.Ident)
+			if !ok || tracker.Name != "selectors" {
+				continue
+			}
+			for _, arg := range insert.Args {
+				label, ok := arg.(*ast.SelectorExpr)
+				if !ok {
+					continue
+				}
+				pkg, ok := label.X.(*ast.Ident)
+				if ok && pkg.Name == "v1" {
+					labels.Insert(label.Sel.Name)
+				}
+			}
+		}
+		if len(labels) > 0 {
+			markers[name] = labels
+		}
+		return true
+	})
+	return markers
+}

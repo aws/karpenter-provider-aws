@@ -121,29 +121,32 @@ func RegisterTests(minValuesPolicy options.MinValuesPolicy) bool {
 				Env.ExpectCreatedNodeCount("==", 1)
 			})
 			It("should support well-known labels for zone id selection", func() {
-				selectors.Insert(v1.LabelTopologyZoneID) // Add node selector keys to selectors used in testing to ensure we test all labels
+				reqs := schedulinglabels.Requirements(Env.DiscoveredSubnetInfo()[0].ZoneID)["zone-id"]
+				selectors.Insert(lo.Map(reqs, func(r corev1.NodeSelectorRequirement, _ int) string { return r.Key })...)
 				deployment := test.Deployment(test.DeploymentOptions{Replicas: 1, PodOptions: test.PodOptions{
-					NodeRequirements: schedulinglabels.Requirements(Env.DiscoveredSubnetInfo()[0].ZoneID)["zone-id"],
+					NodeRequirements: reqs,
 				}})
 				Env.ExpectCreated(NodeClass, NodePool, deployment)
 				Env.EventuallyExpectHealthyPodCount(labels.SelectorFromSet(deployment.Spec.Selector.MatchLabels), int(*deployment.Spec.Replicas))
 				Env.ExpectCreatedNodeCount("==", 1)
 			})
 			It("should support well-known labels for local NVME storage", func() {
-				selectors.Insert(v1.LabelInstanceLocalNVME) // Add node selector keys to selectors used in testing to ensure we test all labels
+				reqs := schedulinglabels.Requirements("")["local-nvme"]
+				selectors.Insert(lo.Map(reqs, func(r corev1.NodeSelectorRequirement, _ int) string { return r.Key })...)
 				deployment := test.Deployment(test.DeploymentOptions{Replicas: 1, PodOptions: test.PodOptions{
-					NodePreferences:  schedulinglabels.Requirements("")["local-nvme"],
-					NodeRequirements: schedulinglabels.Requirements("")["local-nvme"],
+					NodePreferences:  reqs,
+					NodeRequirements: reqs,
 				}})
 				Env.ExpectCreated(NodeClass, NodePool, deployment)
 				Env.EventuallyExpectHealthyPodCount(labels.SelectorFromSet(deployment.Spec.Selector.MatchLabels), int(*deployment.Spec.Replicas))
 				Env.ExpectCreatedNodeCount("==", 1)
 			})
 			It("should support well-known labels for encryption in transit", func() {
-				selectors.Insert(v1.LabelInstanceEncryptionInTransitSupported) // Add node selector keys to selectors used in testing to ensure we test all labels
+				reqs := schedulinglabels.Requirements("")["encryption-in-transit"]
+				selectors.Insert(lo.Map(reqs, func(r corev1.NodeSelectorRequirement, _ int) string { return r.Key })...)
 				deployment := test.Deployment(test.DeploymentOptions{Replicas: 1, PodOptions: test.PodOptions{
-					NodePreferences:  schedulinglabels.Requirements("")["encryption-in-transit"],
-					NodeRequirements: schedulinglabels.Requirements("")["encryption-in-transit"],
+					NodePreferences:  reqs,
+					NodeRequirements: reqs,
 				}})
 				Env.ExpectCreated(NodeClass, NodePool, deployment)
 				Env.EventuallyExpectHealthyPodCount(labels.SelectorFromSet(deployment.Spec.Selector.MatchLabels), int(*deployment.Spec.Replicas))
@@ -553,9 +556,9 @@ func RegisterTests(minValuesPolicy options.MinValuesPolicy) bool {
 				Expect(Env.GetNode(pod.Spec.NodeName).Labels[karpv1.NodePoolLabelKey]).To(Equal(nodePoolHighPri.Name))
 			})
 			It("should provision a flex node for a pod", func() {
-				selectors.Insert(v1.LabelInstanceCapabilityFlex)
 				pod := test.Pod()
 				flexRequirement := schedulinglabels.Requirements("")["flex"][0]
+				selectors.Insert(flexRequirement.Key)
 				nodePoolWithMinValues := test.ReplaceRequirements(NodePool, karpv1.NodeSelectorRequirementWithMinValues{
 					Key:      flexRequirement.Key,
 					Operator: flexRequirement.Operator,
