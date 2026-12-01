@@ -60,7 +60,7 @@ func (c *CloudProvider) driftStatus(ctx context.Context, nodeClaim *karpv1.NodeC
 }
 
 // amiDriftStatus resolves AMI drift by replacing the instance's root volume unless the instance's latest root volume
-// replacement failed or an in-place upgrade check fails.
+// replacement failed or an in-place upgrade check fails, including the authorization check on the target AMI.
 func (c *CloudProvider) amiDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftStatus, error) {
 	reboot := cloudprovider.DriftStatus{Action: cloudprovider.Reboot, Reason: AMIDrift}
 	replace := cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: AMIDrift}

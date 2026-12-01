@@ -708,6 +708,9 @@ spec:
                           InPlaceUpgrade reports whether a running instance's root volume can be replaced with one restored from this AMI.
                           It is only set when the EC2NodeClass's amiDriftPolicy is ReplaceRootVolume.
                         properties:
+                          message:
+                            description: Message explains why the AMI failed the check, such as the call the controller isn't authorized to make.
+                            type: string
                           reason:
                             description: Reason names the check the AMI failed.
                             type: string

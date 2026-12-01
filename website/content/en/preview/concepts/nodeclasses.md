@@ -1058,6 +1058,7 @@ When it replaces the root volume, pods are drained or the node's `terminationGra
 
 Karpenter replaces the root volume only when AMI drift is the node's only drift and the following checks pass. Otherwise it replaces the node and records an `InPlaceUpgradeUnsupported` event on the NodeClaim naming the check that failed.
 
+- The controller is authorized to replace root volumes with the AMI (`Unauthorized`). Karpenter checks this for each AMI with dry runs against a running instance of the EC2NodeClass, and the AMI's `inPlaceUpgrade.message` names the denied call. A missing permission never blocks launches.
 - The AMI has no AWS Marketplace product codes (`ProductCodes`).
 - The account can create a volume from the AMI's root snapshot (`SnapshotNotReadable`). AMIs shared from another account need their snapshots shared too: launch permission on the AMI is not enough.
 - The node's kubelet runs the same Kubernetes minor version that the EC2NodeClass resolves AMIs for (`KubernetesVersionChanged`).
@@ -1978,7 +1979,7 @@ status:
 
 [`status.amis`]({{< ref "#statusamis" >}}) contains the resolved `id`, `name`, `requirements`, and the `deprecated` status of either the default AMIs for the [`spec.amiFamily`]({{< ref "#specamifamily" >}}) or the AMIs selected by the [`spec.amiSelectorTerms`]({{< ref "#specamiselectorterms" >}}) if this field is specified. The `deprecated` status will be shown for resolved AMIs that are deprecated.
 
-When [`spec.amiDriftPolicy`]({{< ref "#specamidriftpolicy" >}}) is `ReplaceRootVolume`, each AMI also reports `inPlaceUpgrade`: whether nodes can move to it by replacing their root volume, and the `reason` naming the check it failed when they can't.
+When [`spec.amiDriftPolicy`]({{< ref "#specamidriftpolicy" >}}) is `ReplaceRootVolume`, each AMI also reports `inPlaceUpgrade`: whether nodes can move to it by replacing their root volume, and the `reason` naming the check it failed when they can't, with a `message` for denied calls.
 
 ```yaml
 status:

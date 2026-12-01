@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
+	awserrors "github.com/aws/karpenter-provider-aws/pkg/errors"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 )
@@ -110,9 +111,14 @@ func (a *AMI) inPlaceUpgrades(ctx context.Context, nodeClass *v1.EC2NodeClass, a
 	}
 	inPlaceUpgrades, err := a.rootVolumeProvider.InPlaceUpgrades(ctx, amis)
 	if err != nil {
-		return lo.SliceToMap(nodeClass.Status.AMIs, func(ami v1.AMI) (string, *v1.InPlaceUpgrade) {
+		previous := lo.SliceToMap(nodeClass.Status.AMIs, func(ami v1.AMI) (string, *v1.InPlaceUpgrade) {
 			return ami.ID, ami.InPlaceUpgrade
-		}), fmt.Errorf("checking in-place upgrade support, %w", err)
+		})
+		// The root volume replacement authorization reconciler reports a denied snapshot check on every AMI.
+		if awserrors.IsUnauthorizedOperationError(err) {
+			return previous, nil
+		}
+		return previous, fmt.Errorf("checking in-place upgrade support, %w", err)
 	}
 	return inPlaceUpgrades, nil
 }

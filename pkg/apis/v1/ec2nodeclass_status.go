@@ -92,6 +92,9 @@ type InPlaceUpgrade struct {
 	// Reason names the check the AMI failed.
 	// +optional
 	Reason InPlaceUpgradeReason `json:"reason,omitempty"`
+	// Message explains why the AMI failed the check, such as the call the controller isn't authorized to make.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // InPlaceUpgradeReason names an AMI-level check that keeps an AMI from replacing a running instance's root volume.
@@ -102,6 +105,9 @@ const (
 	InPlaceUpgradeReasonProductCodes InPlaceUpgradeReason = "ProductCodes"
 	// InPlaceUpgradeReasonSnapshotNotReadable means the account can't create a volume from the AMI's root snapshot.
 	InPlaceUpgradeReasonSnapshotNotReadable InPlaceUpgradeReason = "SnapshotNotReadable"
+	// InPlaceUpgradeReasonUnauthorized means the controller isn't authorized to make a call that replacing the root volume
+	// needs, as the dry runs against the AMI and a running instance of the EC2NodeClass found.
+	InPlaceUpgradeReasonUnauthorized InPlaceUpgradeReason = "Unauthorized"
 )
 
 type CapacityReservation struct {
