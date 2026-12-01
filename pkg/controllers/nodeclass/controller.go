@@ -110,6 +110,7 @@ func NewController(
 		validation:              validation,
 		reconcilers: []reconcile.TypedReconciler[*v1.EC2NodeClass]{
 			NewAMIReconciler(clk, amiProvider, rootVolumeProvider),
+			NewRootVolumeReplacementAuthorizationReconciler(kubeClient, cloudProvider, ec2api, validationCache, disableDryRun),
 			NewCapacityReservationReconciler(clk, capacityReservationProvider),
 			NewPlacementGroupReconciler(clk, placementGroupProvider),
 			NewSubnetReconciler(clk, subnetProvider),

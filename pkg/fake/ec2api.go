@@ -295,6 +295,12 @@ func (e *EC2API) RebootInstances(_ context.Context, input *ec2.RebootInstancesIn
 
 func (e *EC2API) CreateReplaceRootVolumeTask(_ context.Context, input *ec2.CreateReplaceRootVolumeTaskInput, _ ...func(*ec2.Options)) (*ec2.CreateReplaceRootVolumeTaskOutput, error) {
 	return e.CreateReplaceRootVolumeTaskBehavior.Invoke(input, func(input *ec2.CreateReplaceRootVolumeTaskInput) (*ec2.CreateReplaceRootVolumeTaskOutput, error) {
+		if lo.FromPtr(input.DryRun) {
+			return nil, &smithy.GenericAPIError{
+				Code:    "DryRunOperation",
+				Message: "Request would have succeeded, but DryRun flag is set",
+			}
+		}
 		task := ec2types.ReplaceRootVolumeTask{
 			ReplaceRootVolumeTaskId:  aws.String(fmt.Sprintf("replacevol-%s", randomdata.Alphanumeric(17))),
 			InstanceId:               input.InstanceId,
@@ -313,6 +319,12 @@ func (e *EC2API) CreateReplaceRootVolumeTask(_ context.Context, input *ec2.Creat
 
 func (e *EC2API) DescribeReplaceRootVolumeTasks(_ context.Context, input *ec2.DescribeReplaceRootVolumeTasksInput, _ ...func(*ec2.Options)) (*ec2.DescribeReplaceRootVolumeTasksOutput, error) {
 	return e.DescribeReplaceRootVolumeTasksBehavior.Invoke(input, func(input *ec2.DescribeReplaceRootVolumeTasksInput) (*ec2.DescribeReplaceRootVolumeTasksOutput, error) {
+		if lo.FromPtr(input.DryRun) {
+			return nil, &smithy.GenericAPIError{
+				Code:    "DryRunOperation",
+				Message: "Request would have succeeded, but DryRun flag is set",
+			}
+		}
 		instanceIDs := sets.New[string]()
 		for _, filter := range input.Filters {
 			if lo.FromPtr(filter.Name) == "instance-id" {
@@ -350,6 +362,12 @@ func (e *EC2API) DescribeReplaceRootVolumeTasks(_ context.Context, input *ec2.De
 // DescribeSnapshots returns every requested snapshot by default, so the caller can create volumes from all of them.
 func (e *EC2API) DescribeSnapshots(_ context.Context, input *ec2.DescribeSnapshotsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSnapshotsOutput, error) {
 	return e.DescribeSnapshotsBehavior.Invoke(input, func(input *ec2.DescribeSnapshotsInput) (*ec2.DescribeSnapshotsOutput, error) {
+		if lo.FromPtr(input.DryRun) {
+			return nil, &smithy.GenericAPIError{
+				Code:    "DryRunOperation",
+				Message: "Request would have succeeded, but DryRun flag is set",
+			}
+		}
 		return &ec2.DescribeSnapshotsOutput{
 			Snapshots: lo.Map(append(input.SnapshotIds, lo.FlatMap(input.Filters, func(f ec2types.Filter, _ int) []string {
 				return lo.Ternary(lo.FromPtr(f.Name) == "snapshot-id", f.Values, nil)
@@ -453,6 +471,11 @@ func filterInstances(instances []ec2types.Instance, filters []ec2types.Filter) [
 	OUTER:
 		for _, filter := range filters {
 			switch {
+			case aws.ToString(filter.Name) == "instance-id":
+				if !sets.New(filter.Values...).Has(aws.ToString(instance.InstanceId)) {
+					passesFilter = false
+					break OUTER
+				}
 			case aws.ToString(filter.Name) == "instance-state-name":
 				if !sets.New(filter.Values...).Has(string(instance.State.Name)) {
 					passesFilter = false

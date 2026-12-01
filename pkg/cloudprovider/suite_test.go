@@ -1878,6 +1878,16 @@ var _ = Describe("CloudProvider", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(driftStatus).To(Equal(reboot))
 			})
+			It("should replace a NodeClaim when the controller isn't authorized to replace its root volume with the target AMI", func() {
+				for i := range nodeClass.Status.AMIs {
+					nodeClass.Status.AMIs[i].InPlaceUpgrade = &v1.InPlaceUpgrade{Reason: v1.InPlaceUpgradeReasonUnauthorized, Message: "denied"}
+				}
+				ExpectApplied(ctx, env.Client, nodeClass)
+				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(driftStatus).To(Equal(replace))
+				Expect(eventRecorder.DetectedEvent("Replacing the node instead of its root volume, Unauthorized")).To(BeTrue())
+			})
 			It("should not look up tasks for a NodeClaim that never rebooted", func() {
 				storeTask(amdAMIID, ec2types.ReplaceRootVolumeTaskStateSucceeded)
 				nodeClaim.Status.Conditions = nil
