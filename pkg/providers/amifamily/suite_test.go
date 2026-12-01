@@ -1217,9 +1217,13 @@ var _ = Describe("AMIResolver", func() {
 	DescribeTable(
 		"should set launch template metadata options correctly per region",
 		func(region string, expect *string) {
+			nodeClass.Spec.MetadataOptions = &v1.MetadataOptions{HTTPProtocolIPv6: lo.ToPtr("disabled")}
+			caBundle := lo.ToPtr("dGVzdA==")
+			originalHash := nodeClass.Hash(caBundle)
 			amiResolver := amifamily.NewDefaultResolver(region, nil, awsEnv.CELEnvironment)
-			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, nodeClaim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, nodeClaim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test", CABundle: caBundle}, "", 0)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(nodeClass.Hash(caBundle)).To(Equal(originalHash))
 			Expect(launchTemplates).To(HaveLen(1))
 			lo.ForEach(launchTemplates, func(launchTemplate *amifamily.LaunchTemplate, _ int) {
 				Expect(launchTemplate.MetadataOptions.HTTPProtocolIPv6).To(Equal(expect))

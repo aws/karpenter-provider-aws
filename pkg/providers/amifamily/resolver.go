@@ -462,7 +462,7 @@ func (r DefaultResolver) resolveLaunchTemplates(
 				options.InstanceStorePolicy,
 			),
 			BlockDeviceMappings:              nodeClass.Spec.BlockDeviceMappings,
-			MetadataOptions:                  nodeClass.Spec.MetadataOptions,
+			MetadataOptions:                  nodeClass.Spec.MetadataOptions.DeepCopy(),
 			CPUOptions:                       nodeClass.Spec.CPUOptions,
 			DetailedMonitoring:               aws.ToBool(nodeClass.Spec.DetailedMonitoring),
 			AMIID:                            amiID,
