@@ -69,7 +69,7 @@ Karpenter uses [feature gates](https://kubernetes.io/docs/reference/command-line
 | ReservedCapacity        | true    | Beta   | v1.6.x  |         |
 | NodeOverlay             | false   | Alpha  | v1.7.x  |         |
 | StaticCapacity          | false   | Alpha  | v1.8.x  |         |
-| CapacityBuffer          | false   | Alpha  | v1.13.x |         |
+| CapacityBuffer          | false   | Alpha  | v1.14.x |         |
 | TerminateFirstDrift     | false   | Alpha  | v1.15.x |         |
 | TerminateFirstRepair    | false   | Alpha  | v1.15.x |         |
 | PodDeletionCostManagement | false | Alpha  | v1.15.x |         |
