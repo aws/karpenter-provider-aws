@@ -30,7 +30,7 @@ main() {
 
 tools() {
     go_install github.com/google/go-licenses@v1.6.0
-    go_install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
+    go_install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
     go_install github.com/google/ko@v0.18.1
     go_install github.com/mikefarah/yq/v4@v4.52.5
     go_install github.com/norwoodj/helm-docs/cmd/helm-docs@v1.14.2
