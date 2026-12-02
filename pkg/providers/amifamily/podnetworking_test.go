@@ -22,9 +22,9 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"sigs.k8s.io/karpenter/pkg/scheduling"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	corecloudprovider "sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
@@ -168,10 +168,10 @@ var _ = Describe("PodNetworking ResolvePreAttach", func() {
 		})
 		It("changes nothing for a NodeClass already on the secondary-IP unit", func() {
 			nc.Spec.PodNetworking.Unit = v1.PodNetworkingUnitSecondaryIP
-			signalled := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), true)
+			signaled := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), true)
 			quiet := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), false)
-			Expect(signalled).To(Equal(quiet))
-			Expect(lo.FromPtr(signalled.SecondaryIPCount)).To(Equal(int32(20)))
+			Expect(signaled).To(Equal(quiet))
+			Expect(lo.FromPtr(signaled.SecondaryIPCount)).To(Equal(int32(20)))
 		})
 		It("returns nil for a NodeClass that never opted in, whatever the signal says", func() {
 			nc.Spec.PodNetworking = nil

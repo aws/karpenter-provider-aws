@@ -545,7 +545,7 @@ type PodNetworkingMode string
 
 const (
 	// PodNetworkingModeReactive attaches no pod addresses in the launch request. The CNI
-	// allocates them after the node reaches Ready. This is the behaviour of every release
+	// allocates them after the node reaches Ready. This is the behavior of every release
 	// to date and is the default.
 	PodNetworkingModeReactive PodNetworkingMode = "Reactive"
 	// PodNetworkingModeSimulationSized attaches as many pod addresses in the launch request
@@ -563,7 +563,7 @@ const (
 	// prediction above that limit.
 	PodNetworkingUnitSecondaryIP PodNetworkingUnit = "SecondaryIP"
 	// PodNetworkingUnitPrefix attaches IPv4 /28 prefixes, 16 addresses each. Requires both a
-	// CNI that honours launch-attached prefixes on this node and subnets with free aligned
+	// CNI that honors launch-attached prefixes on this node and subnets with free aligned
 	// /28 blocks.
 	PodNetworkingUnitPrefix PodNetworkingUnit = "Prefix"
 )

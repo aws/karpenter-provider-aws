@@ -2925,7 +2925,7 @@ eviction-max-pod-grace-period = 10
 				Expect(got[true].prefixes).To(BeNil())
 				Expect(lo.FromPtr(got[true].secondaryIPs)).To(Equal(int32(8)))
 			})
-			It("should produce a byte-identical launch template for a nodeclass with no podNetworking, prefixes available or not", func() {
+			It("should produce an identical launch template request for a nodeclass with no podNetworking, prefixes available or not", func() {
 				nodeClass.Spec.IPPrefixCount = lo.ToPtr[int32](3)
 				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
 				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
@@ -2935,7 +2935,7 @@ eviction-max-pod-grace-period = 10
 					corev1.ResourcePods: *resource.NewQuantity(8, resource.DecimalSI),
 				}
 
-				payloads := map[bool]string{}
+				var requests []*ec2.CreateLaunchTemplateInput
 				for _, prefixesUnavailable := range []bool{false, true} {
 					awsEnv.LaunchTemplateCache.Flush()
 					awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
@@ -2944,13 +2944,12 @@ eviction-max-pod-grace-period = 10
 					Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(1))
 					input := awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Pop()
 					ni := input.LaunchTemplateData.NetworkInterfaces[0]
+					// Asserted explicitly so the equality below cannot pass on two empty requests.
 					Expect(lo.FromPtr(ni.Ipv4PrefixCount)).To(Equal(int32(3)))
 					Expect(ni.SecondaryPrivateIpAddressCount).To(BeNil())
-					raw, err := json.Marshal(input)
-					Expect(err).ToNot(HaveOccurred())
-					payloads[prefixesUnavailable] = string(raw)
+					requests = append(requests, input)
 				}
-				Expect(payloads[true]).To(Equal(payloads[false]))
+				Expect(requests[1]).To(Equal(requests[0]))
 			})
 		})
 		Context("Windows Custom UserData", func() {

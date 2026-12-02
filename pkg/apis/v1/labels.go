@@ -168,18 +168,18 @@ var (
 	// address. Published as a label rather than as capacity because it is not a schedulable
 	// resource: vpc.amazonaws.com/PrivateIPv4Address already carries that meaning and is
 	// only advertised by the Windows VPC resource controller.
-	LabelInstanceIPv4AddressesPerInterface    = apis.Group + "/instance-ipv4-addresses-per-interface"
-	LabelInstanceGPUName                      = apis.Group + "/instance-gpu-name"
-	LabelInstanceGPUManufacturer              = apis.Group + "/instance-gpu-manufacturer"
-	LabelInstanceGPUCount                     = apis.Group + "/instance-gpu-count"
-	LabelInstanceGPUMemory                    = apis.Group + "/instance-gpu-memory"
-	LabelInstanceAcceleratorName              = apis.Group + "/instance-accelerator-name"
-	LabelInstanceAcceleratorManufacturer      = apis.Group + "/instance-accelerator-manufacturer"
-	LabelInstanceAcceleratorCount             = apis.Group + "/instance-accelerator-count"
-	LabelNodeClass                            = apis.Group + "/ec2nodeclass"
-	LabelInstanceTenancy                      = apis.Group + "/instance-tenancy"
-	LabelPlacementGroupID                     = apis.Group + "/placement-group-id"
-	LabelPlacementGroupPartition              = apis.Group + "/placement-group-partition"
+	LabelInstanceIPv4AddressesPerInterface = apis.Group + "/instance-ipv4-addresses-per-interface"
+	LabelInstanceGPUName                   = apis.Group + "/instance-gpu-name"
+	LabelInstanceGPUManufacturer           = apis.Group + "/instance-gpu-manufacturer"
+	LabelInstanceGPUCount                  = apis.Group + "/instance-gpu-count"
+	LabelInstanceGPUMemory                 = apis.Group + "/instance-gpu-memory"
+	LabelInstanceAcceleratorName           = apis.Group + "/instance-accelerator-name"
+	LabelInstanceAcceleratorManufacturer   = apis.Group + "/instance-accelerator-manufacturer"
+	LabelInstanceAcceleratorCount          = apis.Group + "/instance-accelerator-count"
+	LabelNodeClass                         = apis.Group + "/ec2nodeclass"
+	LabelInstanceTenancy                   = apis.Group + "/instance-tenancy"
+	LabelPlacementGroupID                  = apis.Group + "/placement-group-id"
+	LabelPlacementGroupPartition           = apis.Group + "/placement-group-partition"
 
 	LabelTopologyZoneID = "topology.k8s.aws/zone-id"
 	// LabelNvidiaGPUPresent is set on NVIDIA GPU instance types. See designs/nvidia-gpu-present-label.md.

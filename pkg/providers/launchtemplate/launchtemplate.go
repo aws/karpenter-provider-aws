@@ -357,17 +357,8 @@ func generateNetworkInterfaces(options *amifamily.LaunchTemplate, clusterIPFamil
 	prefixCount := lo.Ternary(clusterIPFamily == corev1.IPv6Protocol, nil, options.IPPrefixCount)
 	ipv6PrefixCount := lo.Ternary(clusterIPFamily == corev1.IPv6Protocol, options.IPPrefixCount, nil)
 	var secondaryPrivateIPCount *int32
-	if pa := options.PreAttach; pa != nil && clusterIPFamily == corev1.IPv4Protocol {
-		// EC2 rejects an interface carrying both an Ipv4PrefixCount and a
-		// SecondaryPrivateIpAddressCount, so whichever unit was derived must clear the other.
-		// Clearing the prefix count matters: it is the nodeclass-wide spec.ipPrefixCount, which
-		// would otherwise survive alongside a derived secondary-IP count.
-		if pa.PrefixCount != nil {
-			prefixCount = pa.PrefixCount
-		} else if pa.SecondaryIPCount != nil {
-			secondaryPrivateIPCount = pa.SecondaryIPCount
-			prefixCount = nil
-		}
+	if clusterIPFamily == corev1.IPv4Protocol && options.PreAttach != nil {
+		prefixCount, secondaryPrivateIPCount = preAttachIPCounts(options.PreAttach, prefixCount)
 	}
 	return []ec2types.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest{
 		{
@@ -386,6 +377,24 @@ func generateNetworkInterfaces(options *amifamily.LaunchTemplate, clusterIPFamil
 	}
 }
 
+// preAttachIPCounts resolves the prefix and secondary-address counts for an interface the
+// VPC CNI uses for pod addresses. EC2 rejects an interface carrying both an Ipv4PrefixCount
+// and a SecondaryPrivateIpAddressCount, so the derived unit clears the other. Clearing the
+// prefix count matters because it is the nodeclass-wide spec.ipPrefixCount, which would
+// otherwise survive alongside a derived secondary-address count.
+func preAttachIPCounts(pa *amifamily.PreAttach, staticPrefixCount *int32) (prefixCount *int32, secondaryIPCount *int32) {
+	switch {
+	case pa == nil:
+		return staticPrefixCount, nil
+	case pa.PrefixCount != nil:
+		return pa.PrefixCount, nil
+	case pa.SecondaryIPCount != nil:
+		return nil, pa.SecondaryIPCount
+	default:
+		return staticPrefixCount, nil
+	}
+}
+
 func ipCounts(options *amifamily.LaunchTemplate, ni *amifamily.ResolvedNetworkInterface, clusterIPFamily corev1.IPFamily) (
 	ipv4PrefixCount *int32, ipv6PrefixCount *int32, secondaryPrivateIPCount *int32, ipv6AddressCount *int32,
 ) {
@@ -400,14 +409,8 @@ func ipCounts(options *amifamily.LaunchTemplate, ni *amifamily.ResolvedNetworkIn
 		}
 		// A simulation-sized count applies only to the interface the VPC CNI uses for pod
 		// addresses. Secondary interfaces keep whatever the nodeclass declared for them.
-		if pa := options.PreAttach; pa != nil && ni.IsPrimary() {
-			if pa.PrefixCount != nil {
-				ipv4PrefixCount = pa.PrefixCount
-				secondaryPrivateIPCount = nil
-			} else if pa.SecondaryIPCount != nil {
-				secondaryPrivateIPCount = pa.SecondaryIPCount
-				ipv4PrefixCount = nil
-			}
+		if ni.IsPrimary() && options.PreAttach != nil {
+			ipv4PrefixCount, secondaryPrivateIPCount = preAttachIPCounts(options.PreAttach, ipv4PrefixCount)
 		}
 	}
 	if clusterIPFamily == corev1.IPv6Protocol {
