@@ -17,6 +17,7 @@ package consolidation_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	environmentaws "github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/consolidation"
 
@@ -27,7 +28,7 @@ import (
 func TestConsolidation(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		consolidation.Env = environmentaws.NewEnvironment(t)
+		consolidation.Env = environmentaws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		consolidation.Env.Stop()

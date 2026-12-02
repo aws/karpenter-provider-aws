@@ -17,6 +17,7 @@ package interruption_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/interruption"
 
@@ -27,7 +28,7 @@ import (
 func TestInterruption(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		interruption.Env = aws.NewEnvironment(t)
+		interruption.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		interruption.Env.Stop()

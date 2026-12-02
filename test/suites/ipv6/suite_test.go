@@ -33,7 +33,7 @@ import (
 func TestIPv6(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		ipv6.Env = aws.NewEnvironment(t)
+		ipv6.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		ipv6.Env.Stop()

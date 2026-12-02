@@ -593,7 +593,7 @@ func (in *EC2NodeClass) InstanceProfileTags(clusterName string, region string) m
 	return lo.Assign(in.Spec.Tags, map[string]string{
 		fmt.Sprintf("kubernetes.io/cluster/%s", clusterName): "owned",
 		EKSClusterNameTagKey:   clusterName,
-		LabelNodeClass:         in.Name,
+		NodeClassTagKey:        in.Name,
 		v1.LabelTopologyRegion: region,
 	})
 }

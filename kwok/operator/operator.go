@@ -76,10 +76,6 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
 )
 
-func init() {
-	karpv1.NormalizedLabels = lo.Assign(karpv1.NormalizedLabels, map[string]string{"topology.ebs.csi.aws.com/zone": corev1.LabelTopologyZone})
-}
-
 // Operator is injected into the AWS CloudProvider's factories
 type Operator struct {
 	*operator.Operator

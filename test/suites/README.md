@@ -21,7 +21,7 @@ test/suites/drift/
   suite_test.go   # package drift_test: TestDrift, BeforeSuite/AfterSuite, BeforeEach/AfterEach, calls drift.RegisterTests()
 ```
 
-The suite package exports `Env`, `NodeClass` and `NodePool`. `suite_test.go` sets them in `BeforeSuite`/`BeforeEach` and calls `RegisterTests()` once at package init. An importer writes its own `suite_test.go` that does the same with its own environment, then calls the same `RegisterTests()`.
+The suite package exports `Env`, `NodeClass` and `NodePool`. `suite_test.go` sets them in `BeforeSuite`/`BeforeEach` and calls `RegisterTests()` once at package init. An importer writes its own `suite_test.go` that does the same with its own environment, then calls the same `RegisterTests()`. `aws.NewEnvironment(t, labelOptions, tagKeys)` registers the label policy and tag keys of the controller under test, once per test process: upstream suites pass `v1.LabelOptions()` and `v1.DefaultTagKeys()`, and an importer passes its own controller's.
 
 Bigger suites split specs across files. Each file has an unexported `registerX()` function and `RegisterTests()` calls them all (see `integration/integration.go`). Add a new file's register function there, or its specs never run.
 

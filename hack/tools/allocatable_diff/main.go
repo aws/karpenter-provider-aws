@@ -31,8 +31,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	corecloudprovider "sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/labels"
 	coreoperator "sigs.k8s.io/karpenter/pkg/operator"
 
+	awsv1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/cloudprovider"
 	"github.com/aws/karpenter-provider-aws/pkg/operator"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
@@ -50,6 +52,8 @@ func init() {
 }
 
 func main() {
+	// Instance types read the label registry; tag keys and reserved capacity labels aren't used, so not v1.Register.
+	lo.Must0(labels.Register(awsv1.LabelOptions()...))
 	if clusterName == "" {
 		log.Fatalf("cluster name cannot be empty")
 	}

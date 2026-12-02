@@ -29,12 +29,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/labels/labelstest"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	coretest "sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/utils/testing"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instance/filter"
+	"github.com/aws/karpenter-provider-aws/pkg/test/registration"
 )
 
 var ctx context.Context
@@ -44,6 +45,8 @@ var extendedSlots = corev1.ResourceName("test.com/extended-slots")
 
 func TestAWS(t *testing.T) {
 	ctx = TestContextWithLogger(t)
+	// Some container bodies build requirements, which read the label registry, while the spec tree is built.
+	labelstest.Register(t, v1.LabelOptions()...)
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "FilterTest")
 }
@@ -746,10 +749,7 @@ var _ = Describe("InstanceFiltersTest", func() {
 		})
 		It("should filter expensive spot offerings against an additional on-demand class capacity type", func() {
 			const onDemandAlt = "on-demand-alt"
-			Expect(cloudprovider.SetCapacityTypeClassResolver(cloudprovider.DefaultCapacityTypeClasses.With(cloudprovider.CapacityTypeClasses{
-				onDemandAlt: cloudprovider.CapacityTypeClassOnDemand,
-			}))).To(Succeed())
-			DeferCleanup(coretest.ResetCapacityTypeClasses)
+			registration.OnDemandClassCapacityTypes(onDemandAlt)
 			f := filter.SpotOfferingFilter(scheduling.NewRequirements(
 				scheduling.NewRequirement(karpv1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, karpv1.CapacityTypeSpot, onDemandAlt),
 			))
