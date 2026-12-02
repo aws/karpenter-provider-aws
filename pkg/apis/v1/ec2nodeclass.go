@@ -599,7 +599,6 @@ type PodNetworking struct {
 	// The simulated count is a pod count: it includes hostNetwork pods, which occupy a
 	// maxPods slot but consume no address. Set this to the number of hostNetwork pods a
 	// typical node in this NodePool runs, which is usually the hostNetwork DaemonSet count.
-	// Measure it. One customer fleet ran 51.6 percent hostNetwork.
 	// +kubebuilder:validation:Minimum:=0
 	// +kubebuilder:default:=0
 	// +optional
