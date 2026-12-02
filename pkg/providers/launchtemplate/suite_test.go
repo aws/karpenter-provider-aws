@@ -865,6 +865,46 @@ var _ = Describe("LaunchTemplate Provider", func() {
 				Expect(lo.FromPtr(ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs.Iops)).To(Equal(int32(0)))
 			})
 		})
+		It("should pass adaptive volume types through to the launch template", func() {
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
+				{
+					DeviceName: aws.String("/dev/xvda"),
+					EBS: &v1.BlockDevice{
+						VolumeType: aws.String("gp3a"),
+						VolumeSize: aws.String("500Gi"),
+						IOPS:       aws.Int64(1_000),
+						Throughput: aws.Int64(125),
+					},
+				},
+				{
+					DeviceName: aws.String("/dev/xvdb"),
+					EBS: &v1.BlockDevice{
+						VolumeType: aws.String("io2a"),
+						VolumeSize: aws.String("1Ti"),
+						IOPS:       aws.Int64(16_000),
+					},
+				},
+			}
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod()
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(BeNumerically("==", 5))
+			awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(ltInput *ec2.CreateLaunchTemplateInput) {
+				Expect(ltInput.LaunchTemplateData.BlockDeviceMappings).To(HaveLen(2))
+				Expect(ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs).To(Equal(&ec2types.LaunchTemplateEbsBlockDeviceRequest{
+					VolumeSize: aws.Int32(500),
+					VolumeType: "gp3a",
+					Iops:       aws.Int32(1_000),
+					Throughput: aws.Int32(125),
+				}))
+				Expect(ltInput.LaunchTemplateData.BlockDeviceMappings[1].Ebs).To(Equal(&ec2types.LaunchTemplateEbsBlockDeviceRequest{
+					VolumeSize: aws.Int32(1024),
+					VolumeType: "io2a",
+					Iops:       aws.Int32(16_000),
+				}))
+			})
+		})
 		It("should use custom block device mapping", func() {
 			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
 				{

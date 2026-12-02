@@ -1241,6 +1241,10 @@ spec:
         volumeInitializationRate: 100
 ```
 
+`volumeType` accepts `standard`, `gp2`, `gp3`, `gp3a`, `io1`, `io2`, `io2a`, `st1` and `sc1`. `gp3a` and `io2a` are [EBS Adaptive Volumes](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#ebs-adaptive-volumes), billed for the data stored rather than the provisioned size. `gp3a` performance is billed separately from storage, with no included baseline, so set `iops` (1,000 to 80,000) and `throughput` (125 to 2,000 MiB/s) to what the workload needs. If unset, EC2 provisions 3,000 IOPS and 125 MiB/s. `io2a` requires `iops`. EBS recommends `gp3` for volumes under 250 GiB such as root volumes.
+
+Adaptive Volumes are not available in every region, and are not supported in Local Zones, Wavelength Zones or on Outposts. The EC2NodeClass still becomes `Ready` there, because EC2 accepts the launch template and dry-run launches. Real launches in an unsupported zone, such as a Local Zone, fail with `VolumeTypeNotAvailableInZone`, which Karpenter sets as the reason on the NodeClaim's `Launched` condition. If the NodePool also allows supported zones, EC2 Fleet can launch in those instead. Restrict the NodePool to supported zones with `topology.kubernetes.io/zone` or use subnets only in those zones.
+
 The following blockDeviceMapping defaults are used for each `AMIFamily` if no `blockDeviceMapping` overrides are specified in the `EC2NodeClass`
 
 ### AL2
