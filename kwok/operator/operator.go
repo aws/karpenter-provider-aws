@@ -242,6 +242,7 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		// in zonally shifted AZs remain available for the zonal shift guards in Get(), Delete(),
 		// and CreateTags(), even if List() cannot return instances from the impaired AZ.
 		cache.New(cache.NoExpiration, cache.NoExpiration),
+		cache.New(awscache.PrefixUnavailableTTL, awscache.DefaultCleanupInterval),
 		instance.WithEFAProvider(efaProvider),
 	)
 

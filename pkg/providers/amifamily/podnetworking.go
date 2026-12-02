@@ -40,13 +40,18 @@ type PreAttach struct {
 //
 // Returns nil when proactive attachment is off, when the NodeClaim carries no pods request
 // (a standalone NodeClaim, or one created before this field was populated), or when the
-// corrected prediction is not positive. A nil result leaves the launch request exactly as
-// it is today, so the reactive path is bit-for-bit unchanged.
+// corrected prediction is not positive. A nil result leaves the launch request payload
+// exactly as it is today, so the reactive path is unchanged.
 //
-// The count is a FLOOR, never a ceiling. maxPods is deliberately left on the instance
-// type's own formula, so an under-prediction degrades to today's reactive allocation for
-// the overflow rather than wedging pods that cannot get an address.
-func ResolvePreAttach(nodeClass *v1.EC2NodeClass, nodeClaim *karpv1.NodeClaim, it *cloudprovider.InstanceType) *PreAttach {
+// The count is a floor, never a ceiling: maxPods stays on the instance type's own formula.
+// Where the CNI is still permitted to allocate reactively, the pods an under-prediction
+// missed take that path and the node ends up where it would have with no pre-attach at all.
+// The VPC CNI with DISABLE_NETWORK_RESOURCE_PROVISIONING=true has no reactive path, so
+// those pods get no address.
+//
+// prefixesUnavailable reports that no subnet this launch may land in can currently serve an
+// IPv4 prefix. It selects the secondary-IP unit whatever unit was configured.
+func ResolvePreAttach(nodeClass *v1.EC2NodeClass, nodeClaim *karpv1.NodeClaim, it *cloudprovider.InstanceType, prefixesUnavailable bool) *PreAttach {
 	pn := nodeClass.Spec.PodNetworking
 	if !pn.Enabled() {
 		return nil
@@ -77,7 +82,7 @@ func ResolvePreAttach(nodeClass *v1.EC2NodeClass, nodeClaim *karpv1.NodeClaim, i
 		return nil
 	}
 
-	if pn.Unit == v1.PodNetworkingUnitPrefix {
+	if pn.Unit == v1.PodNetworkingUnitPrefix && !prefixesUnavailable {
 		prefixes := min(ceilDiv(ipPods, v1.AddressesPerIPv4Prefix), limit)
 		//nolint:gosec // bounded above by the instance type's per-interface limit
 		return &PreAttach{PrefixCount: lo.ToPtr(int32(prefixes))}

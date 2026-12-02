@@ -32,7 +32,7 @@ import (
 
 type Provider interface {
 	EnsureAll(context.Context, *v1.EC2NodeClass, *karpv1.NodeClaim,
-		[]*cloudprovider.InstanceType, string, map[string]string, string) ([]*LaunchTemplate, error)
+		[]*cloudprovider.InstanceType, string, map[string]string, string, bool) ([]*LaunchTemplate, error)
 	DeleteAll(context.Context, *v1.EC2NodeClass) error
 	InvalidateCache(context.Context, string, string)
 	ResolveClusterCIDR(context.Context) error

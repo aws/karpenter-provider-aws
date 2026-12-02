@@ -142,6 +142,7 @@ func (p *DefaultProvider) EnsureAll(
 	capacityType string,
 	tags map[string]string,
 	tenancyType string,
+	prefixesUnavailable bool,
 ) ([]*LaunchTemplate, error) {
 	p.Lock()
 	defer p.Unlock()
@@ -153,6 +154,7 @@ func (p *DefaultProvider) EnsureAll(
 	if err != nil {
 		return nil, err
 	}
+	opts.PrefixesUnavailable = prefixesUnavailable
 
 	var pgID string
 	var pgPartition int32

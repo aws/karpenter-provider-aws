@@ -98,6 +98,22 @@ func counterValue(name string, labels map[string]string) float64 {
 	return metric.GetCounter().GetValue()
 }
 
+// launchRequestedCounts reports which pod-address unit the launch templates created so far
+// asked for.
+func launchRequestedCounts(api *fake.EC2API) (sawPrefix bool, sawSecondaryIP bool) {
+	api.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+		for _, ni := range input.LaunchTemplateData.NetworkInterfaces {
+			if ni.Ipv4PrefixCount != nil {
+				sawPrefix = true
+			}
+			if ni.SecondaryPrivateIpAddressCount != nil {
+				sawSecondaryIP = true
+			}
+		}
+	})
+	return sawPrefix, sawSecondaryIP
+}
+
 var _ = Describe("InstanceProvider", func() {
 	var nodeClass *v1.EC2NodeClass
 	var nodePool *karpv1.NodePool
@@ -778,6 +794,101 @@ var _ = Describe("InstanceProvider", func() {
 		retrievedIDs := sets.New(lo.Map(instances, func(i *instance.Instance, _ int) string { return i.ID })...)
 		Expect(ids.Equal(retrievedIDs)).To(BeTrue())
 	})
+	It("should request secondary addresses on the launch after a subnet refuses an IPv4 prefix", func() {
+		nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+			Mode:    v1.PodNetworkingModeSimulationSized,
+			Unit:    v1.PodNetworkingUnitPrefix,
+			Quantum: lo.ToPtr[int32](1),
+		}
+		nodeClass.Status.Subnets = []v1.Subnet{
+			{ID: "subnet-1a-1", Zone: "test-zone-1a", ZoneID: "use1-az1"},
+			{ID: "subnet-1b-1", Zone: "test-zone-1b", ZoneID: "use1-az2"},
+			{ID: "subnet-1c-1", Zone: "test-zone-1c", ZoneID: "use1-az3"},
+		}
+		nodeClaim.Spec.Resources.Requests = corev1.ResourceList{
+			corev1.ResourcePods: *resource.NewQuantity(20, resource.DecimalSI),
+		}
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		// Every zonal override refused the way EC2 refuses a prefix a subnet cannot align.
+		awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
+			Errors: lo.Map(nodeClass.Status.Subnets, func(s v1.Subnet, _ int) ec2types.CreateFleetError {
+				return ec2types.CreateFleetError{
+					ErrorCode:    lo.ToPtr("InvalidParameterValue"),
+					ErrorMessage: lo.ToPtr("There aren't sufficient free Ipv4 addresses or prefixes in the selected subnet to satisfy the request."),
+					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+						Overrides: &ec2types.FleetLaunchTemplateOverrides{
+							InstanceType:     "m5.large",
+							AvailabilityZone: lo.ToPtr(s.Zone),
+							SubnetId:         lo.ToPtr(s.ID),
+						},
+					},
+				}
+			}),
+		})
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).To(HaveOccurred())
+		sawPrefix, sawSecondaryIP := launchRequestedCounts(awsEnv.EC2API)
+		Expect(sawPrefix).To(BeTrue())
+		Expect(sawSecondaryIP).To(BeFalse())
+
+		awsEnv.EC2API.CreateFleetBehavior.Reset()
+		awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).ToNot(HaveOccurred())
+		sawPrefix, sawSecondaryIP = launchRequestedCounts(awsEnv.EC2API)
+		Expect(sawSecondaryIP).To(BeTrue())
+		Expect(sawPrefix).To(BeFalse())
+	})
+	It("should keep requesting prefixes while one candidate subnet can still serve them", func() {
+		nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+			Mode:    v1.PodNetworkingModeSimulationSized,
+			Unit:    v1.PodNetworkingUnitPrefix,
+			Quantum: lo.ToPtr[int32](1),
+		}
+		nodeClass.Status.Subnets = []v1.Subnet{
+			{ID: "subnet-1a-1", Zone: "test-zone-1a", ZoneID: "use1-az1"},
+			{ID: "subnet-1b-1", Zone: "test-zone-1b", ZoneID: "use1-az2"},
+			{ID: "subnet-1c-1", Zone: "test-zone-1c", ZoneID: "use1-az3"},
+		}
+		nodeClaim.Spec.Resources.Requests = corev1.ResourceList{
+			corev1.ResourcePods: *resource.NewQuantity(20, resource.DecimalSI),
+		}
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
+			Errors: []ec2types.CreateFleetError{{
+				ErrorCode:    lo.ToPtr("InvalidParameterValue"),
+				ErrorMessage: lo.ToPtr("There aren't sufficient free Ipv4 addresses or prefixes in the selected subnet to satisfy the request."),
+				LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+					Overrides: &ec2types.FleetLaunchTemplateOverrides{
+						InstanceType:     "m5.large",
+						AvailabilityZone: lo.ToPtr("test-zone-1a"),
+						SubnetId:         lo.ToPtr("subnet-1a-1"),
+					},
+				},
+			}},
+		})
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).To(HaveOccurred())
+
+		awsEnv.EC2API.CreateFleetBehavior.Reset()
+		awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+		// The unit did not change, so the launch template name did not either. Drop the cache
+		// entry so the second launch re-creates it and the request is observable.
+		awsEnv.LaunchTemplateCache.Flush()
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).ToNot(HaveOccurred())
+		sawPrefix, sawSecondaryIP := launchRequestedCounts(awsEnv.EC2API)
+		Expect(sawPrefix).To(BeTrue())
+		Expect(sawSecondaryIP).To(BeFalse())
+	})
 	DescribeTable("should handle subnet IP exhaustion correctly",
 		func(zoneInfo []v1.ZoneInfo, subnetsToMarkUnavailable []string, expectedZoneAvailability map[string]bool) {
 			nodeClass.Status.Subnets = lo.Flatten(lo.Map(zoneInfo, func(zi v1.ZoneInfo, _ int) []v1.Subnet {
@@ -1156,6 +1267,7 @@ var _ = Describe("InstanceProvider", func() {
 					awsEnv.PlacementGroupProvider,
 					awsEnv.ZonalShiftProvider,
 					awsEnv.InstanceCache,
+					awsEnv.PrefixUnavailableCache,
 					instance.WithEFAProvider(staticEFAProvider(enabled)),
 				)
 				createdInstance, err := provider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)

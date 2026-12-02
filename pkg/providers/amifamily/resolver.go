@@ -101,6 +101,9 @@ type Options struct {
 	IPPrefixCount             *int32
 	NodeClassName             string
 	ResolvedNetworkInterfaces []*ResolvedNetworkInterface `hash:"ignore"`
+	// PrefixesUnavailable is not hashed: the launch template already differs by the
+	// PreAttach count this flag produces.
+	PrefixesUnavailable bool `hash:"ignore"`
 }
 
 // LaunchTemplate holds the dynamically generated launch template parameters
@@ -282,7 +285,7 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 					fmt.Errorf("resolving systemReserved, %w", err),
 					"instance-type", it.Name)
 			}
-			preAttach := ResolvePreAttach(nodeClass, nodeClaim, it)
+			preAttach := ResolvePreAttach(nodeClass, nodeClaim, it, options.PrefixesUnavailable)
 			return launchTemplateParams{
 				// Shares its efa.Provider with the instance provider, which records the EFA count on the instance.
 				efaCount: lo.Ternary(

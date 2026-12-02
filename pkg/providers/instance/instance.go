@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/awslabs/operatorpkg/aws/middleware"
@@ -115,6 +116,7 @@ type DefaultProvider struct {
 	instanceCache               *cache.Cache
 	allocationStrategyProvider  AllocationStrategyProvider
 	efaProvider                 efa.Provider
+	prefixUnavailableSubnets    *cache.Cache
 }
 
 type DefaultProviderOpts = option.Function[DefaultProvider]
@@ -148,6 +150,7 @@ func NewDefaultProvider(
 	placementGroupProvider placementgroup.Provider,
 	zonalshiftProvider arczonalshift.Provider,
 	instanceCache *cache.Cache,
+	prefixUnavailableSubnets *cache.Cache,
 	opts ...DefaultProviderOpts,
 ) *DefaultProvider {
 	provider := &DefaultProvider{
@@ -164,6 +167,7 @@ func NewDefaultProvider(
 		instanceCache:               instanceCache,
 		allocationStrategyProvider:  DefaultAllocationStrategyProvider{},
 		efaProvider:                 efa.DefaultProvider{},
+		prefixUnavailableSubnets:    prefixUnavailableSubnets,
 	}
 	for _, opt := range opts {
 		opt(provider)
@@ -421,7 +425,7 @@ func (p *DefaultProvider) launchInstance(
 	}
 
 	// Get Launch Template Configs, which may differ due to GPU or Architecture requirements
-	launchTemplateConfigs, err := p.getLaunchTemplateConfigs(ctx, nodeClass, nodeClaim, instanceTypes, zonalSubnets, capacityType, tags, tenancyType)
+	launchTemplateConfigs, err := p.getLaunchTemplateConfigs(ctx, nodeClass, nodeClaim, instanceTypes, zonalSubnets, capacityType, tags, tenancyType, p.prefixesUnavailable(zonalSubnets))
 	if err != nil {
 		reason, message := awserrors.ToReasonMessage(err)
 		return ec2types.CreateFleetInstance{}, cloudprovider.NewCreateError(fmt.Errorf("getting launch template configs, %w", err), reason, fmt.Sprintf("Error getting launch template configs: %s", message))
@@ -492,6 +496,29 @@ func (p *DefaultProvider) launchInstance(
 	return createFleetOutput.Instances[0], nil
 }
 
+// prefixesUnavailable reports whether every subnet this launch may land in has refused an
+// IPv4 prefix request inside the TTL. One launch template serves all of a fleet request's
+// zonal overrides, so the addressing unit cannot be chosen per subnet.
+func (p *DefaultProvider) prefixesUnavailable(zonalSubnets map[string]*subnet.Subnet) bool {
+	if len(zonalSubnets) == 0 {
+		return false
+	}
+	for _, s := range zonalSubnets {
+		if _, ok := p.prefixUnavailableSubnets.Get(s.ID); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// isInsufficientFreeIPv4AddressesOrPrefixes matches the launch-path rejection EC2 returns when a
+// subnet cannot satisfy a request's IPv4 addresses or prefixes. InvalidParameterValue also covers
+// unrelated rejections, so the message is matched too. EC2 spells it Ipv4, not IPv4.
+func isInsufficientFreeIPv4AddressesOrPrefixes(err ec2types.CreateFleetError) bool {
+	return lo.FromPtr(err.ErrorCode) == "InvalidParameterValue" &&
+		strings.Contains(lo.FromPtr(err.ErrorMessage), "There aren't sufficient free Ipv4 addresses or prefixes")
+}
+
 func (p *DefaultProvider) checkODFallback(nodeClaim *karpv1.NodeClaim, instanceTypes []*cloudprovider.InstanceType, launchTemplateConfigs []ec2types.FleetLaunchTemplateConfigRequest) error {
 	// only evaluate for on-demand fallback if the capacity type for the request is OD and both OD and spot are allowed in requirements
 	if class, _ := cloudprovider.CapacityTypeClassOf(getCapacityType(nodeClaim, instanceTypes)); class != cloudprovider.CapacityTypeClassOnDemand || !scheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...).Get(karpv1.CapacityTypeLabelKey).Has(karpv1.CapacityTypeSpot) {
@@ -521,9 +548,10 @@ func (p *DefaultProvider) getLaunchTemplateConfigs(
 	capacityType string,
 	tags map[string]string,
 	tenancyType string,
+	prefixesUnavailable bool,
 ) ([]ec2types.FleetLaunchTemplateConfigRequest, error) {
 	var launchTemplateConfigs []ec2types.FleetLaunchTemplateConfigRequest
-	launchTemplates, err := p.launchTemplateProvider.EnsureAll(ctx, nodeClass, nodeClaim, instanceTypes, capacityType, tags, tenancyType)
+	launchTemplates, err := p.launchTemplateProvider.EnsureAll(ctx, nodeClass, nodeClaim, instanceTypes, capacityType, tags, tenancyType, prefixesUnavailable)
 	if err != nil {
 		return nil, fmt.Errorf("getting launch templates, %w", err)
 	}
@@ -663,6 +691,9 @@ func (p *DefaultProvider) updateUnavailableOfferingsCache(
 			// When a Subnet is ICEd we update the subnet provider's availableIPAddressCache to ensure
 			// this subnet is sorted last for future launches
 			p.subnetProvider.UpdateICEdSubnet(subnet)
+		}
+		if subnet := lo.FromPtr(overrides.SubnetId); isInsufficientFreeIPv4AddressesOrPrefixes(err) && subnet != "" {
+			p.prefixUnavailableSubnets.SetDefault(subnet, true)
 		}
 	}
 

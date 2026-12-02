@@ -161,6 +161,7 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		zsProvider = zonalshiftprovider.NewNoopProvider()
 	}
 	unavailableOfferingsCache := awscache.NewUnavailableOfferings()
+	prefixUnavailableCache := cache.New(awscache.PrefixUnavailableTTL, awscache.DefaultCleanupInterval)
 	ssmCache := cache.New(awscache.SSMCacheTTL, awscache.DefaultCleanupInterval)
 	validationCache := awscache.NewJitteredCache(awscache.ValidationTTL, 5*time.Minute, awscache.DefaultCleanupInterval)
 	recreationCache := cache.New(awscache.RecreationTTL, awscache.DefaultCleanupInterval)
@@ -267,6 +268,7 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		// in zonally shifted AZs remain available for the zonal shift guards in Get(), Delete(),
 		// and CreateTags(), even if List() cannot return instances from the impaired AZ.
 		cache.New(cache.NoExpiration, cache.NoExpiration),
+		prefixUnavailableCache,
 		instance.WithEFAProvider(efaProvider),
 	)
 	instanceStatusProvider := instancestatus.NewDefaultProvider(ec2api, operator.Clock)

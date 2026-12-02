@@ -79,6 +79,7 @@ type Environment struct {
 	EC2Cache                             *cache.Cache
 	InstanceTypeCache                    *cache.Cache
 	InstanceCache                        *cache.Cache
+	PrefixUnavailableCache               *cache.Cache
 	OfferingCache                        *cache.Cache
 	UnavailableOfferingsCache            *awscache.UnavailableOfferings
 	LaunchTemplateCache                  *cache.Cache
@@ -134,6 +135,7 @@ func NewEnvironment(ctx context.Context, env *coretest.Environment) *Environment
 	instanceTypeCache := cache.New(awscache.DefaultTTL, awscache.DefaultCleanupInterval)
 	// Instance cache entries never expire. See comment in pkg/operator/operator.go.
 	instanceCache := cache.New(cache.NoExpiration, cache.NoExpiration)
+	prefixUnavailableCache := cache.New(awscache.PrefixUnavailableTTL, awscache.DefaultCleanupInterval)
 	offeringCache := cache.New(awscache.DefaultTTL, awscache.DefaultCleanupInterval)
 	discoveredCapacityCache := cache.New(awscache.DiscoveredCapacityCacheTTL, awscache.DefaultCleanupInterval)
 	unavailableOfferingsCache := awscache.NewUnavailableOfferings()
@@ -219,6 +221,7 @@ func NewEnvironment(ctx context.Context, env *coretest.Environment) *Environment
 		placementGroupProvider,
 		zonalshiftProvider,
 		instanceCache,
+		prefixUnavailableCache,
 		instance.WithEFAProvider(efaProvider),
 	)
 
@@ -234,11 +237,12 @@ func NewEnvironment(ctx context.Context, env *coretest.Environment) *Environment
 		PricingAPI:       fakePricingAPI,
 		ARCZonalShiftAPI: arczonalshiftapi,
 
-		AMICache:          amiCache,
-		EC2Cache:          ec2Cache,
-		InstanceTypeCache: instanceTypeCache,
-		InstanceCache:     instanceCache,
-		OfferingCache:     offeringCache,
+		AMICache:               amiCache,
+		EC2Cache:               ec2Cache,
+		InstanceTypeCache:      instanceTypeCache,
+		InstanceCache:          instanceCache,
+		PrefixUnavailableCache: prefixUnavailableCache,
+		OfferingCache:          offeringCache,
 
 		LaunchTemplateCache:                  launchTemplateCache,
 		SubnetCache:                          subnetCache,
@@ -291,6 +295,7 @@ func (env *Environment) Reset() {
 	env.AMICache.Flush()
 	env.EC2Cache.Flush()
 	env.InstanceCache.Flush()
+	env.PrefixUnavailableCache.Flush()
 	env.UnavailableOfferingsCache.Flush()
 	env.OfferingCache.Flush()
 	env.LaunchTemplateCache.Flush()

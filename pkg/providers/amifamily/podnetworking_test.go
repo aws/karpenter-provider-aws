@@ -58,7 +58,6 @@ func nodeClaimRequestingPods(n int64) *karpv1.NodeClaim {
 var _ = Describe("PodNetworking ResolvePreAttach", func() {
 	var nc *v1.EC2NodeClass
 	// c6i.2xlarge: 15 IPv4 per interface, so 14 secondary addresses on the primary ENI.
-	// Matches the instance type used in the per-node CNI addressing-mode POC.
 	const c6i2xlargeIPv4PerInterface = 15 // 14 usable secondary addresses
 
 	BeforeEach(func() {
@@ -66,26 +65,26 @@ var _ = Describe("PodNetworking ResolvePreAttach", func() {
 	})
 
 	It("returns nil when podNetworking is absent, so the reactive path is untouched", func() {
-		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(30), instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface))).To(BeNil())
+		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(30), instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface), false)).To(BeNil())
 	})
 	It("returns nil when mode is Reactive", func() {
 		nc.Spec.PodNetworking = &v1.PodNetworking{Mode: v1.PodNetworkingModeReactive}
-		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(30), instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface))).To(BeNil())
+		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(30), instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface), false)).To(BeNil())
 	})
 	It("returns nil when the NodeClaim carries no pods request", func() {
 		nc.Spec.PodNetworking = &v1.PodNetworking{Mode: v1.PodNetworkingModeSimulationSized}
-		Expect(amifamily.ResolvePreAttach(nc, &karpv1.NodeClaim{}, instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface))).To(BeNil())
+		Expect(amifamily.ResolvePreAttach(nc, &karpv1.NodeClaim{}, instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface), false)).To(BeNil())
 	})
 	It("returns nil when the hostNetwork allowance consumes the whole prediction", func() {
 		nc.Spec.PodNetworking = &v1.PodNetworking{
 			Mode:                    v1.PodNetworkingModeSimulationSized,
 			HostNetworkPodAllowance: lo.ToPtr[int32](9),
 		}
-		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(9), instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface))).To(BeNil())
+		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(9), instanceTypeWithIPLimit("c6i.2xlarge", c6i2xlargeIPv4PerInterface), false)).To(BeNil())
 	})
 	It("returns nil when the instance type publishes no per-interface IP limit", func() {
 		nc.Spec.PodNetworking = &v1.PodNetworking{Mode: v1.PodNetworkingModeSimulationSized}
-		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(30), instanceTypeWithIPLimit("unknown.type", 0))).To(BeNil())
+		Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(30), instanceTypeWithIPLimit("unknown.type", 0), false)).To(BeNil())
 	})
 
 	DescribeTable("secondary-IP sizing",
@@ -96,15 +95,12 @@ var _ = Describe("PodNetworking ResolvePreAttach", func() {
 				Quantum:                 lo.ToPtr(quantum),
 				HostNetworkPodAllowance: lo.ToPtr(allowance),
 			}
-			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(predicted), instanceTypeWithIPLimit("test", limit))
+			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(predicted), instanceTypeWithIPLimit("test", limit), false)
 			Expect(pa).ToNot(BeNil())
 			Expect(pa.PrefixCount).To(BeNil())
 			Expect(lo.FromPtr(pa.SecondaryIPCount)).To(Equal(expected))
 		},
-		// The one measured prediction error on record: gc-xu0fp40 D32-r8 recorded
-		// requests[pods]=39 against 30 workload pods and 31 addresses at settle, with
-		// 9 DaemonSet pods in the 39.
-		Entry("measured D32 case, 39 predicted less 9 hostNetwork daemons, clipped at 14", int64(39), int32(9), int32(1), int64(c6i2xlargeIPv4PerInterface), int32(14)),
+		Entry("39 predicted less 9 hostNetwork daemons, clipped at 14", int64(39), int32(9), int32(1), int64(c6i2xlargeIPv4PerInterface), int32(14)),
 		Entry("quantum 1 is exact", int64(10), int32(0), int32(1), int64(65), int32(10)),
 		Entry("quantum 8 rounds 10 up to 16", int64(10), int32(0), int32(8), int64(65), int32(16)),
 		Entry("quantum 8 leaves an exact multiple alone", int64(16), int32(0), int32(8), int64(65), int32(16)),
@@ -119,7 +115,7 @@ var _ = Describe("PodNetworking ResolvePreAttach", func() {
 				Unit:                    v1.PodNetworkingUnitPrefix,
 				HostNetworkPodAllowance: lo.ToPtr(allowance),
 			}
-			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(predicted), instanceTypeWithIPLimit("test", limit))
+			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(predicted), instanceTypeWithIPLimit("test", limit), false)
 			Expect(pa).ToNot(BeNil())
 			Expect(pa.SecondaryIPCount).To(BeNil())
 			Expect(lo.FromPtr(pa.PrefixCount)).To(Equal(expected))
@@ -131,7 +127,7 @@ var _ = Describe("PodNetworking ResolvePreAttach", func() {
 		// why prefix mode generates at most ceil(maxPods/16) distinct launch templates.
 		Entry("110 pods need 7 prefixes", int64(110), int32(0), int64(c6i2xlargeIPv4PerInterface), int32(7)),
 		Entry("the per-interface prefix limit clips", int64(1000), int32(0), int64(c6i2xlargeIPv4PerInterface), int32(14)),
-		Entry("measured D32 case in prefix units, 39 less 9 is 30, so 2 prefixes", int64(39), int32(9), int64(c6i2xlargeIPv4PerInterface), int32(2)),
+		Entry("39 less 9 is 30, so 2 prefixes", int64(39), int32(9), int64(c6i2xlargeIPv4PerInterface), int32(2)),
 	)
 
 	It("ignores quantum in prefix mode", func() {
@@ -140,16 +136,58 @@ var _ = Describe("PodNetworking ResolvePreAttach", func() {
 			Unit:    v1.PodNetworkingUnitPrefix,
 			Quantum: lo.ToPtr[int32](256),
 		}
-		pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(17), instanceTypeWithIPLimit("test", 15))
+		pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(17), instanceTypeWithIPLimit("test", 15), false)
 		Expect(lo.FromPtr(pa.PrefixCount)).To(Equal(int32(2)))
 	})
+	Context("fallback when no subnet can serve a prefix", func() {
+		BeforeEach(func() {
+			nc.Spec.PodNetworking = &v1.PodNetworking{
+				Mode:    v1.PodNetworkingModeSimulationSized,
+				Unit:    v1.PodNetworkingUnitPrefix,
+				Quantum: lo.ToPtr[int32](1),
+			}
+		})
+		It("requests prefixes while a prefix is still available", func() {
+			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), false)
+			Expect(lo.FromPtr(pa.PrefixCount)).To(Equal(int32(2)))
+			Expect(pa.SecondaryIPCount).To(BeNil())
+		})
+		It("requests secondary addresses instead once no prefix is available", func() {
+			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), true)
+			Expect(pa.PrefixCount).To(BeNil())
+			Expect(lo.FromPtr(pa.SecondaryIPCount)).To(Equal(int32(20)))
+		})
+		It("clips the fallback count at the per-interface limit", func() {
+			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(60), instanceTypeWithIPLimit("test", 15), true)
+			Expect(lo.FromPtr(pa.SecondaryIPCount)).To(Equal(int32(14)))
+		})
+		It("subtracts the hostNetwork allowance before sizing the fallback", func() {
+			nc.Spec.PodNetworking.HostNetworkPodAllowance = lo.ToPtr[int32](9)
+			pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(39), instanceTypeWithIPLimit("test", 65), true)
+			Expect(lo.FromPtr(pa.SecondaryIPCount)).To(Equal(int32(30)))
+		})
+		It("changes nothing for a NodeClass already on the secondary-IP unit", func() {
+			nc.Spec.PodNetworking.Unit = v1.PodNetworkingUnitSecondaryIP
+			signalled := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), true)
+			quiet := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), false)
+			Expect(signalled).To(Equal(quiet))
+			Expect(lo.FromPtr(signalled.SecondaryIPCount)).To(Equal(int32(20)))
+		})
+		It("returns nil for a NodeClass that never opted in, whatever the signal says", func() {
+			nc.Spec.PodNetworking = nil
+			Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), true)).To(BeNil())
+			nc.Spec.PodNetworking = &v1.PodNetworking{Mode: v1.PodNetworkingModeReactive, Unit: v1.PodNetworkingUnitPrefix}
+			Expect(amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(20), instanceTypeWithIPLimit("test", 65), true)).To(BeNil())
+		})
+	})
+
 	It("treats quantum 0 as 1 rather than dividing by zero", func() {
 		nc.Spec.PodNetworking = &v1.PodNetworking{
 			Mode:    v1.PodNetworkingModeSimulationSized,
 			Unit:    v1.PodNetworkingUnitSecondaryIP,
 			Quantum: lo.ToPtr[int32](0),
 		}
-		pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(7), instanceTypeWithIPLimit("test", 65))
+		pa := amifamily.ResolvePreAttach(nc, nodeClaimRequestingPods(7), instanceTypeWithIPLimit("test", 65), false)
 		Expect(lo.FromPtr(pa.SecondaryIPCount)).To(Equal(int32(7)))
 	})
 })

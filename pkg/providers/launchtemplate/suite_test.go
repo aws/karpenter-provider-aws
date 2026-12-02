@@ -2722,6 +2722,13 @@ eviction-max-pod-grace-period = 10
 			)
 		})
 		Context("Proactive pod networking", func() {
+			onlyInstanceType := func(name string) []*corecloudprovider.InstanceType {
+				its, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
+				Expect(err).ToNot(HaveOccurred())
+				its = lo.Filter(its, func(it *corecloudprovider.InstanceType, _ int) bool { return it.Name == name })
+				Expect(its).To(HaveLen(1))
+				return its
+			}
 			BeforeEach(func() {
 				awsEnv.LaunchTemplateProvider.ClusterIPFamily = corev1.IPv4Protocol
 			})
@@ -2867,10 +2874,7 @@ eviction-max-pod-grace-period = 10
 				resolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
 				opts, err := awsEnv.LaunchTemplateProvider.CreateAMIOptions(ctx, nodeClass, map[string]string{}, map[string]string{})
 				Expect(err).ToNot(HaveOccurred())
-				its, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
-				Expect(err).ToNot(HaveOccurred())
-				its = lo.Filter(its, func(it *corecloudprovider.InstanceType, _ int) bool { return it.Name == "m5.large" })
-				Expect(its).To(HaveLen(1))
+				its := onlyInstanceType("m5.large")
 
 				// m5.large in the fake table has Ipv4AddressesPerInterface 10, so 9 usable
 				// secondary addresses. Both counts stay under that so neither is clipped.
@@ -2888,6 +2892,65 @@ eviction-max-pod-grace-period = 10
 					names[podCount] = launchtemplate.LaunchTemplateName(lts[0])
 				}
 				Expect(names[4]).ToNot(Equal(names[8]))
+			})
+			It("should request secondary addresses instead of prefixes when no subnet can serve a prefix", func() {
+				nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+					Mode:    v1.PodNetworkingModeSimulationSized,
+					Unit:    v1.PodNetworkingUnitPrefix,
+					Quantum: lo.ToPtr[int32](1),
+				}
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				its := onlyInstanceType("m5.large")
+				nc := coretest.NodeClaim()
+				nc.Spec.Resources.Requests = corev1.ResourceList{
+					corev1.ResourcePods: *resource.NewQuantity(8, resource.DecimalSI),
+				}
+
+				type counts struct{ prefixes, secondaryIPs *int32 }
+				got := map[bool]counts{}
+				for _, prefixesUnavailable := range []bool{false, true} {
+					awsEnv.LaunchTemplateCache.Flush()
+					awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+					_, err := awsEnv.LaunchTemplateProvider.EnsureAll(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, map[string]string{}, string(ec2types.TenancyDefault), prefixesUnavailable)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(1))
+					ni := awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Pop().LaunchTemplateData.NetworkInterfaces[0]
+					got[prefixesUnavailable] = counts{prefixes: ni.Ipv4PrefixCount, secondaryIPs: ni.SecondaryPrivateIpAddressCount}
+				}
+				// m5.large holds 10 IPv4 per interface, so 9 secondary addresses. 8 pods is one
+				// /28 or 8 individual addresses, and neither is clipped.
+				Expect(lo.FromPtr(got[false].prefixes)).To(Equal(int32(1)))
+				Expect(got[false].secondaryIPs).To(BeNil())
+				Expect(got[true].prefixes).To(BeNil())
+				Expect(lo.FromPtr(got[true].secondaryIPs)).To(Equal(int32(8)))
+			})
+			It("should produce a byte-identical launch template for a nodeclass with no podNetworking, prefixes available or not", func() {
+				nodeClass.Spec.IPPrefixCount = lo.ToPtr[int32](3)
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				its := onlyInstanceType("m5.large")
+				nc := coretest.NodeClaim()
+				nc.Spec.Resources.Requests = corev1.ResourceList{
+					corev1.ResourcePods: *resource.NewQuantity(8, resource.DecimalSI),
+				}
+
+				payloads := map[bool]string{}
+				for _, prefixesUnavailable := range []bool{false, true} {
+					awsEnv.LaunchTemplateCache.Flush()
+					awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+					_, err := awsEnv.LaunchTemplateProvider.EnsureAll(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, map[string]string{}, string(ec2types.TenancyDefault), prefixesUnavailable)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(1))
+					input := awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Pop()
+					ni := input.LaunchTemplateData.NetworkInterfaces[0]
+					Expect(lo.FromPtr(ni.Ipv4PrefixCount)).To(Equal(int32(3)))
+					Expect(ni.SecondaryPrivateIpAddressCount).To(BeNil())
+					raw, err := json.Marshal(input)
+					Expect(err).ToNot(HaveOccurred())
+					payloads[prefixesUnavailable] = string(raw)
+				}
+				Expect(payloads[true]).To(Equal(payloads[false]))
 			})
 		})
 		Context("Windows Custom UserData", func() {

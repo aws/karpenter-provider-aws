@@ -59,6 +59,9 @@ const (
 	ProtectedProfilesTTL = 1 * time.Hour
 	// OverlayPricedTypesTTL is the duration for checking overlays
 	OverlayPricedTypesTTL = 5 * time.Minute
+	// PrefixUnavailableTTL is how long a subnet that refused an IPv4 prefix request in a launch
+	// is remembered, before a launch into it requests prefixes again.
+	PrefixUnavailableTTL = 3 * time.Minute
 )
 
 const (
