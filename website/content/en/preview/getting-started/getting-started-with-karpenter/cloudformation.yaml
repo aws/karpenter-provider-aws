@@ -4,6 +4,14 @@ Parameters:
   ClusterName:
     Type: String
     Description: "EKS cluster name"
+  InterruptionQueueKmsKeyArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(arn:aws[a-zA-Z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+)?$"
+    ConstraintDescription: "Must be empty or the ARN of a KMS key (arn:<partition>:kms:<region>:<account-id>:key/<key-id>)"
+    Description: "Optional ARN of a customer managed KMS key used to encrypt the interruption queue. When empty, the queue uses SQS owned encryption keys."
+Conditions:
+  HasInterruptionQueueKmsKey: !Not [!Equals [!Ref InterruptionQueueKmsKeyArn, ""]]
 Resources:
   KarpenterNodeRole:
     Type: "AWS::IAM::Role"
@@ -279,22 +287,34 @@ Resources:
       Path: /
       # The PolicyDocument must be in JSON string format because we use a StringEquals condition that uses an interpolated
       # value in one of its key parameters which isn't natively supported by CloudFormation
-      PolicyDocument: !Sub |
-        {
-          "Version": "2012-10-17",
-          "Statement": [
-            {
-              "Sid": "AllowInterruptionQueueActions",
-              "Effect": "Allow",
-              "Resource": "${KarpenterInterruptionQueue.Arn}",
-              "Action": [
-                "sqs:DeleteMessage",
-                "sqs:GetQueueUrl",
-                "sqs:ReceiveMessage"
-              ]
-            }
-          ]
-        }
+      PolicyDocument: !Sub
+        - |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "AllowInterruptionQueueActions",
+                "Effect": "Allow",
+                "Resource": "${KarpenterInterruptionQueue.Arn}",
+                "Action": [
+                  "sqs:DeleteMessage",
+                  "sqs:GetQueueUrl",
+                  "sqs:ReceiveMessage"
+                ]
+              }${InterruptionQueueKmsStatement}
+            ]
+          }
+        - InterruptionQueueKmsStatement: !If
+            - HasInterruptionQueueKmsKey
+            - !Sub |
+              ,
+              {
+                "Sid": "AllowInterruptionQueueDecrypt",
+                "Effect": "Allow",
+                "Resource": "${InterruptionQueueKmsKeyArn}",
+                "Action": "kms:Decrypt"
+              }
+            - ""
   ZonalShiftPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -384,7 +404,9 @@ Resources:
     Properties:
       QueueName: !Sub "${ClusterName}"
       MessageRetentionPeriod: 300
-      SqsManagedSseEnabled: true
+      # SQS supports a single server-side encryption option per queue: either SQS owned keys or a customer managed KMS key
+      SqsManagedSseEnabled: !If [HasInterruptionQueueKmsKey, !Ref "AWS::NoValue", true]
+      KmsMasterKeyId: !If [HasInterruptionQueueKmsKey, !Ref InterruptionQueueKmsKeyArn, !Ref "AWS::NoValue"]
   KarpenterInterruptionQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
