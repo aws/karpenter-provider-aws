@@ -234,6 +234,8 @@ Encrypted root volumes need the KMS permissions EC2 requires to detach them.
 - `status.amis[].inPlaceUpgrade` for AMI-level eligibility, with the failed gate as `reason`, and for missing swap permissions, `Unauthorized` with the denied call in `message`.
 - A NodeClaim event when AMI-only drift on a `ReplaceRootVolume` EC2NodeClass falls back to replacing the instance, naming the gate that failed (for example `SnapshotNotReadable`).
 - A counter of root volume replacement tasks by outcome (`succeeded`, `failed`, `failed-detached`), so operators can alert on failed swaps.
+- User docs tell operators to monitor for leaked root volumes after failed swaps: `available` volumes that carry the `kubernetes.io/cluster/<cluster>` and `karpenter.sh/nodepool` tags Karpenter puts on the volumes it launches.
+  Such a volume outlived its instance and can be deleted once its data is no longer needed.
 - Swap duration comes from core's existing reboot histograms, `karpenter_nodes_reboot_duration_seconds` and `karpenter_nodes_reboot_recovery_duration_seconds` ([metrics.go](https://github.com/kubernetes-sigs/karpenter/blob/dbc3490/pkg/controllers/nodeclaim/reboot/metrics.go#L64-L89)), which cover every reboot. [In-Place Drift Remediation](https://github.com/kubernetes-sigs/karpenter/pull/3460) adds a disruption reason label so drift swaps can be told apart from repair reboots, which gives Beta the duration data it needs.
 
 ### Edge Cases
@@ -244,7 +246,11 @@ Encrypted root volumes need the KMS permissions EC2 requires to detach them.
 - **AMI drifts again during a swap.** The running task finishes on the older AMI and `status.imageID` is updated to it. The next drift pass sees drift to the newer AMI and starts a new reboot with a new `operationID`.
 - **Task fails and the instance boots the old AMI.** The reboot completes, the next `GetDriftStatus` sees the `failed` task and returns `Replace`, and core replaces the node through its normal drift path.
 - **Task fails before the instance reboots.** If EC2 rejects the task, the reboot fails right away. Otherwise no new boot appears, and core deletes the NodeClaim when its observation window ends.
-- **Task ends `failed-detached`.** The instance has no root volume and never comes back, so core deletes the NodeClaim when its observation window ends and the instance is terminated. `DeleteReplacedRootVolume` only deletes the original volume after a successful swap, so volumes a failed task leaves behind are an open question.
+- **Task ends `failed-detached`.** The instance has no root volume and never comes back, so core deletes the NodeClaim when its observation window ends and the instance is terminated.
+- **A failed task leaks the original root volume.** A task that fails shortly after it starts can go through `failing-detached` to `failed`, about 31 minutes in testing, and EC2 reattaches the original root with `DeleteOnTermination=false`.
+  The node boots the old AMI and is replaced on the next drift pass, and when its instance terminates the original root stays behind as an `available` volume.
+  `DeleteReplacedRootVolume` only deletes the original volume after a successful swap.
+  Karpenter does not delete these volumes, so the user docs tell operators to watch for them (see [Observability](#observability)).
 
 ## Alternatives Considered
 
@@ -256,6 +262,12 @@ Rejected because stopping an instance discards instance-store data, which is the
 
 Scripts that call `CreateReplaceRootVolumeTask` directly.
 Rejected because they bypass disruption budgets, drains and drift state, and race Karpenter's own drift.
+
+### Garbage collect leaked root volumes
+
+Tag the current root with `karpenter.k8s.aws/replaced-root-volume` before creating the task, and periodically delete `available` volumes that carry that tag and the cluster tag after a grace period.
+Deferred: leaks need a task to fail partway through, which is rare, and deleting volumes is a new destructive action for Karpenter.
+A follow-up issue tracks it after the implementation merges.
 
 ## Backward Compatibility
 
@@ -274,7 +286,6 @@ Rejected because they bypass disruption budgets, drains and drift state, and rac
 1. Shape of the per-AMI result: a nested `inPlaceUpgrade` object, or flat `inPlaceUpgradeSupported` and `inPlaceUpgradeReason` fields on each `status.amis` entry.
 2. Root volume replacements typically take 2 to 10 minutes.
    Is core's 20 minute observation window right for them?
-3. Which volumes does a `failed` or `failed-detached` task leave behind, and should the provider delete them?
 
 ## Appendix: Implementation Details
 
@@ -295,5 +306,5 @@ Rejected because they bypass disruption budgets, drains and drift state, and rac
   Swaps only start when the authorization check found it.
   A finished task cannot change, so it is not described again.
   `CloudProvider.Reboot` still describes the one instance right before it creates a task, because that lookup, not the `ClientToken`, is what finds a running task: EC2 does not always reject a reused token whose parameters changed, for example when the EC2NodeClass AMI drifts again between retries.
-- **Task parameters.** `DeleteReplacedRootVolume=true`, so swaps do not leak the original root volume.
+- **Task parameters.** `DeleteReplacedRootVolume=true`, so successful swaps do not leak the original root volume (failed ones can, see [Edge Cases](#edge-cases)).
   `ClientToken` is the SHA-256 hex digest of `operationID`: core's `operationID` is about 93 characters (`<NodeClaim UID>-<request time in ns>-<boot ID>`) and EC2 allows 64, and the digest is exactly 64 characters and the same on every retry.
