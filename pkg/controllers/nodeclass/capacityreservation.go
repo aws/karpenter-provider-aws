@@ -55,6 +55,8 @@ func (c *CapacityReservation) Reconcile(ctx context.Context, nc *v1.EC2NodeClass
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("getting capacity reservations, %w", err)
 	}
+	// Reset the metrics for the nodeclass, so we don't keep reservations that are no longer selected around
+	deleteCapacityReservationMetrics(nc.Name)
 	if len(reservations) == 0 {
 		nc.Status.CapacityReservations = nil
 		nc.StatusConditions(status.WithClock(c.clk)).SetTrue(v1.ConditionTypeCapacityReservationsReady)
@@ -78,6 +80,14 @@ func (c *CapacityReservation) Reconcile(ctx context.Context, nc *v1.EC2NodeClass
 			continue
 		}
 		nc.Status.CapacityReservations = append(nc.Status.CapacityReservations, reservation)
+		labels := map[string]string{
+			nodeClassLabel:             nc.Name,
+			capacityReservationIDLabel: reservation.ID,
+			instanceTypeLabel:          reservation.InstanceType,
+			zoneLabel:                  reservation.AvailabilityZone,
+		}
+		CapacityReservationAvailableInstances.Set(float64(lo.FromPtr(r.AvailableInstanceCount)), labels)
+		CapacityReservationTotalInstances.Set(float64(lo.FromPtr(r.TotalInstanceCount)), labels)
 	}
 	if len(errors) != 0 {
 		log.FromContext(ctx).WithValues(
@@ -87,6 +97,11 @@ func (c *CapacityReservation) Reconcile(ctx context.Context, nc *v1.EC2NodeClass
 	}
 	nc.StatusConditions(status.WithClock(c.clk)).SetTrue(v1.ConditionTypeCapacityReservationsReady)
 	return reconcile.Result{RequeueAfter: c.requeueAfter(reservations...)}, nil
+}
+
+func deleteCapacityReservationMetrics(nodeClassName string) {
+	CapacityReservationAvailableInstances.DeletePartialMatch(map[string]string{nodeClassLabel: nodeClassName})
+	CapacityReservationTotalInstances.DeletePartialMatch(map[string]string{nodeClassLabel: nodeClassName})
 }
 
 // requeueAfter determines the duration until the next target reconciliation time based on the provided reservations. If
