@@ -668,9 +668,15 @@ func (v *Validation) getFallbackInstanceTypes(instanceTypes []*cloudprovider.Ins
 		},
 	}
 	fallbackInstanceTypes = lo.Filter(fallbackInstanceTypes, func(itFallback *cloudprovider.InstanceType, _ int) bool {
-		return lo.ContainsBy(instanceTypes, func(it *cloudprovider.InstanceType) bool {
+		it, ok := lo.Find(instanceTypes, func(it *cloudprovider.InstanceType) bool {
 			return it.Name == itFallback.Name
 		})
+		if ok {
+			// The synthetic type has no capacity of its own. Copy the real one so CEL variables derived from it
+			// (e.g. max_pods) match what the scheduler sees, rather than evaluating as 0.
+			itFallback.Capacity = it.Capacity
+		}
+		return ok
 	})
 	return lo.Ternary(len(fallbackInstanceTypes) == 0, instanceTypes, fallbackInstanceTypes)
 }
