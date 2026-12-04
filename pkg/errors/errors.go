@@ -214,6 +214,19 @@ func IsLaunchTemplateNotFound(err error) bool {
 	return false
 }
 
+const insufficientFreeIpv4Message = "sufficient free Ipv4 addresses or prefixes"
+
+// IsInsufficientFreeIpv4AddressesOrPrefixes matches the launch-path refusal EC2 returns when a
+// subnet cannot satisfy a request's IPv4 addresses or prefixes. InvalidParameterValue also
+// covers unrelated rejections, so the message is matched too, which is the same shape
+// IsInstanceProfileNotFound and IsUserDataTooLarge already use. EC2 spells it Ipv4, not IPv4.
+// The lead-in "There aren't " is deliberately not matched, so a wording change upstream of the
+// substring does not silently stop the predicate firing.
+func IsInsufficientFreeIpv4AddressesOrPrefixes(err ec2types.CreateFleetError) bool {
+	return err.ErrorCode != nil && *err.ErrorCode == RunInstancesInvalidParameterValueCode &&
+		err.ErrorMessage != nil && strings.Contains(*err.ErrorMessage, insufficientFreeIpv4Message)
+}
+
 func IsInstanceProfileNotFound(err error) bool {
 	if err == nil {
 		return false

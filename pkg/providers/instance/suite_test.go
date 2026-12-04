@@ -794,6 +794,97 @@ var _ = Describe("InstanceProvider", func() {
 		retrievedIDs := sets.New(lo.Map(instances, func(i *instance.Instance, _ int) string { return i.ID })...)
 		Expect(ids.Equal(retrievedIDs)).To(BeTrue())
 	})
+	It("should degrade to a count-free launch when a subnet cannot align an IPv4 prefix", func() {
+		nodeClass.Spec.PodNetworking = &v1.PodNetworking{
+			Mode:    v1.PodNetworkingModeSimulationSized,
+			Unit:    v1.PodNetworkingUnitPrefix,
+			Quantum: lo.ToPtr[int32](1),
+		}
+		nodeClass.Status.Subnets = []v1.Subnet{
+			{ID: "subnet-1a-1", Zone: "test-zone-1a", ZoneID: "use1-az1"},
+		}
+		nodeClaim.Spec.Resources.Requests = corev1.ResourceList{
+			corev1.ResourcePods: *resource.NewQuantity(20, resource.DecimalSI),
+		}
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		// One queued refusal. MultiOut pops a single output, so the second CreateFleet of the
+		// same Create call falls through to the fake's normal success path and is the degraded
+		// launch.
+		awsEnv.EC2API.CreateFleetBehavior.MultiOut.Add(&ec2.CreateFleetOutput{
+			Errors: []ec2types.CreateFleetError{{
+				ErrorCode:    lo.ToPtr("InvalidParameterValue"),
+				ErrorMessage: lo.ToPtr("There aren't sufficient free Ipv4 addresses or prefixes in the selected subnet to satisfy the request."),
+				LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+					Overrides: &ec2types.FleetLaunchTemplateOverrides{
+						InstanceType:     "m5.large",
+						AvailabilityZone: lo.ToPtr("test-zone-1a"),
+						SubnetId:         lo.ToPtr("subnet-1a-1"),
+					},
+				},
+			}},
+		})
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).ToNot(HaveOccurred())
+
+		// Two fleet requests: the refused pre-attach one, then the degraded one.
+		Expect(awsEnv.EC2API.CreateFleetBehavior.Calls()).To(Equal(2))
+
+		// The degraded request carries neither address field, which is what makes it the same
+		// launch a cluster that never asked for pre-attach would issue.
+		var countFree int
+		awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+			for _, ni := range input.LaunchTemplateData.NetworkInterfaces {
+				if ni.Ipv4PrefixCount == nil && ni.SecondaryPrivateIpAddressCount == nil {
+					countFree++
+				}
+			}
+		})
+		Expect(countFree).To(BeNumerically(">=", 1))
+		sawPrefix, _ := launchRequestedCounts(awsEnv.EC2API)
+		Expect(sawPrefix).To(BeTrue())
+
+		// The subnet served the degraded launch, so it must not have been marked unavailable.
+		// Marking it is what the refusal's ICE routing does on its own, and it would take the
+		// subnet away for the offering TTL.
+		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.large", "test-zone-1a",
+			[]string{"subnet-1a-1"}, karpv1.CapacityTypeOnDemand)).To(BeFalse())
+	})
+	It("should mark the subnet unavailable when there is no pre-attach request left to drop", func() {
+		// podNetworking is off, so the prefix count comes from the static field and the degrade
+		// has nothing to drop. Routing the refusal through the subnet ICE path is then the right
+		// answer, and this pins that routing.
+		nodeClass.Spec.IPPrefixCount = lo.ToPtr[int32](2)
+		nodeClass.Status.Subnets = []v1.Subnet{
+			{ID: "subnet-1a-1", Zone: "test-zone-1a", ZoneID: "use1-az1"},
+		}
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		awsEnv.EC2API.CreateFleetBehavior.MultiOut.Add(&ec2.CreateFleetOutput{
+			Errors: []ec2types.CreateFleetError{{
+				ErrorCode:    lo.ToPtr("InvalidParameterValue"),
+				ErrorMessage: lo.ToPtr("There aren't sufficient free Ipv4 addresses or prefixes in the selected subnet to satisfy the request."),
+				LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+					Overrides: &ec2types.FleetLaunchTemplateOverrides{
+						InstanceType:     "m5.large",
+						AvailabilityZone: lo.ToPtr("test-zone-1a"),
+						SubnetId:         lo.ToPtr("subnet-1a-1"),
+					},
+				},
+			}},
+		})
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).To(HaveOccurred())
+		Expect(awsEnv.EC2API.CreateFleetBehavior.Calls()).To(Equal(1))
+		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.large", "test-zone-1a",
+			[]string{"subnet-1a-1"}, karpv1.CapacityTypeOnDemand)).To(BeTrue())
+	})
 	It("should request secondary addresses on the launch after a subnet refuses an IPv4 prefix", func() {
 		nodeClass.Spec.PodNetworking = &v1.PodNetworking{
 			Mode:    v1.PodNetworkingModeSimulationSized,

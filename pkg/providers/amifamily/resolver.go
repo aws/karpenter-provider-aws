@@ -104,6 +104,11 @@ type Options struct {
 	// PrefixesUnavailable is not hashed: the launch template already differs by the
 	// PreAttach count this flag produces.
 	PrefixesUnavailable bool `hash:"ignore"`
+	// DisablePreAttach suppresses pre-attach entirely for one launch, which is how the
+	// degrade re-issues a refused launch as a count-free one. Not hashed, for the same
+	// reason as PrefixesUnavailable: the resulting nil PreAttach already mints a distinct
+	// launch template name.
+	DisablePreAttach bool `hash:"ignore"`
 }
 
 // LaunchTemplate holds the dynamically generated launch template parameters
@@ -285,7 +290,10 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 					fmt.Errorf("resolving systemReserved, %w", err),
 					"instance-type", it.Name)
 			}
-			preAttach := ResolvePreAttach(nodeClass, nodeClaim, it, options.PrefixesUnavailable)
+			var preAttach *PreAttach
+			if !options.DisablePreAttach {
+				preAttach = ResolvePreAttach(nodeClass, nodeClaim, it, options.PrefixesUnavailable)
+			}
 			return launchTemplateParams{
 				// Shares its efa.Provider with the instance provider, which records the EFA count on the instance.
 				efaCount: lo.Ternary(

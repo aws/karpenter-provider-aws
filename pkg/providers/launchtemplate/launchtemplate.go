@@ -143,6 +143,7 @@ func (p *DefaultProvider) EnsureAll(
 	tags map[string]string,
 	tenancyType string,
 	prefixesUnavailable bool,
+	disablePreAttach bool,
 ) ([]*LaunchTemplate, error) {
 	p.Lock()
 	defer p.Unlock()
@@ -155,6 +156,7 @@ func (p *DefaultProvider) EnsureAll(
 		return nil, err
 	}
 	opts.PrefixesUnavailable = prefixesUnavailable
+	opts.DisablePreAttach = disablePreAttach
 
 	var pgID string
 	var pgPartition int32

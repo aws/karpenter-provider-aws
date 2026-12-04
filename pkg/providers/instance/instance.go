@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/awslabs/operatorpkg/aws/middleware"
@@ -175,6 +174,13 @@ func NewDefaultProvider(
 	return provider
 }
 
+// errPreAttachUnsatisfiable reports that EC2 refused the launch because the pre-attached
+// address request could not be satisfied, while saying nothing about whether a launch carrying
+// no address request would succeed. It is the trigger for the degrade in Create, and it never
+// reaches a caller: Create either degrades successfully or replaces it with the real launch
+// failure from the second attempt.
+var errPreAttachUnsatisfiable = errors.New("pre-attached address request unsatisfiable")
+
 func (p *DefaultProvider) Create(ctx context.Context, nodeClass *v1.EC2NodeClass, nodeClaim *karpv1.NodeClaim, tags map[string]string, instanceTypes []*cloudprovider.InstanceType) (*Instance, error) {
 	instanceTypes, err := p.filterInstanceTypes(ctx, instanceTypes, nodeClaim)
 	if err != nil {
@@ -182,11 +188,20 @@ func (p *DefaultProvider) Create(ctx context.Context, nodeClass *v1.EC2NodeClass
 	}
 	capacityType := getCapacityType(nodeClaim, instanceTypes)
 	tenancyType := getTenancyType(nodeClaim)
-	fleetInstance, err := p.launchInstance(ctx, nodeClass, nodeClaim, capacityType, instanceTypes, tags, tenancyType)
+	fleetInstance, err := p.launchInstance(ctx, nodeClass, nodeClaim, capacityType, instanceTypes, tags, tenancyType, false)
 	if awserrors.IsLaunchTemplateNotFound(err) {
 		// retry once if launch template is not found. This allows karpenter to generate a new LT if the
 		// cache was out-of-sync on the first try
-		fleetInstance, err = p.launchInstance(ctx, nodeClass, nodeClaim, capacityType, instanceTypes, tags, tenancyType)
+		fleetInstance, err = p.launchInstance(ctx, nodeClass, nodeClaim, capacityType, instanceTypes, tags, tenancyType, false)
+	}
+	if errors.Is(err, errPreAttachUnsatisfiable) {
+		// Degrade to today rather than retry the pre-attach. Dropping the address fields leaves
+		// the network-interface payload identical to a cluster that never asked for pre-attach,
+		// so IPAM reconciles afterwards exactly as it does without the feature. One in-flight
+		// attempt only: a second refusal is a launch failure rather than a pre-attach failure
+		// and has to surface.
+		log.FromContext(ctx).V(1).Info("degrading to a count-free launch, pre-attach request was unsatisfiable")
+		fleetInstance, err = p.launchInstance(ctx, nodeClass, nodeClaim, capacityType, instanceTypes, tags, tenancyType, true)
 	}
 	if err != nil {
 		return nil, err
@@ -418,6 +433,7 @@ func (p *DefaultProvider) launchInstance(
 	instanceTypes []*cloudprovider.InstanceType,
 	tags map[string]string,
 	tenancyType string,
+	disablePreAttach bool,
 ) (ec2types.CreateFleetInstance, error) {
 	zonalSubnets, err := p.subnetProvider.ZonalSubnetsForLaunch(ctx, nodeClass, instanceTypes, capacityType)
 	if err != nil {
@@ -425,7 +441,7 @@ func (p *DefaultProvider) launchInstance(
 	}
 
 	// Get Launch Template Configs, which may differ due to GPU or Architecture requirements
-	launchTemplateConfigs, err := p.getLaunchTemplateConfigs(ctx, nodeClass, nodeClaim, instanceTypes, zonalSubnets, capacityType, tags, tenancyType, p.prefixesUnavailable(zonalSubnets))
+	launchTemplateConfigs, err := p.getLaunchTemplateConfigs(ctx, nodeClass, nodeClaim, instanceTypes, zonalSubnets, capacityType, tags, tenancyType, p.prefixesUnavailable(zonalSubnets), disablePreAttach)
 	if err != nil {
 		reason, message := awserrors.ToReasonMessage(err)
 		return ec2types.CreateFleetInstance{}, cloudprovider.NewCreateError(fmt.Errorf("getting launch template configs, %w", err), reason, fmt.Sprintf("Error getting launch template configs: %s", message))
@@ -481,7 +497,21 @@ func (p *DefaultProvider) launchInstance(
 			}
 		}
 	}
-	p.updateUnavailableOfferingsCache(ctx, createFleetOutput.Errors, capacityType, nodeClaim, instanceTypes, zonalSubnets, aws.ToString(createFleetOutput.FleetId), pgID, pgOpts)
+	// A pre-attach request EC2 refuses for want of free aligned prefixes says nothing about
+	// whether a launch carrying no address request would succeed. Measured on bead gc-pq2s7je:
+	// the subnet that refused a /28 held 57 free addresses throughout, so the failure is
+	// alignment and a plain launch gets its primary address. So while a pre-attach request is
+	// still there to drop, the subnet is NOT marked unavailable and Create re-issues without
+	// one. Marking it here, which is what the error's new ICE routing does on its own, would
+	// take away the very subnet the degraded launch needs for the offering TTL.
+	launched := len(createFleetOutput.Instances) > 0 && len(createFleetOutput.Instances[0].InstanceIds) > 0
+	degrade := !launched && !disablePreAttach && nodeClass.Spec.PodNetworking.Enabled() &&
+		lo.SomeBy(createFleetOutput.Errors, awserrors.IsInsufficientFreeIpv4AddressesOrPrefixes)
+
+	p.updateUnavailableOfferingsCache(ctx, createFleetOutput.Errors, capacityType, nodeClaim, instanceTypes, zonalSubnets, aws.ToString(createFleetOutput.FleetId), pgID, pgOpts, degrade)
+	if degrade {
+		return ec2types.CreateFleetInstance{}, errPreAttachUnsatisfiable
+	}
 	if len(createFleetOutput.Instances) == 0 || len(createFleetOutput.Instances[0].InstanceIds) == 0 {
 		requestID, _ := awsmiddleware.GetRequestIDMetadata(createFleetOutput.ResultMetadata)
 		return ec2types.CreateFleetInstance{}, serrors.Wrap(
@@ -509,14 +539,6 @@ func (p *DefaultProvider) prefixesUnavailable(zonalSubnets map[string]*subnet.Su
 		}
 	}
 	return true
-}
-
-// isInsufficientFreeIPv4AddressesOrPrefixes matches the launch-path rejection EC2 returns when a
-// subnet cannot satisfy a request's IPv4 addresses or prefixes. InvalidParameterValue also covers
-// unrelated rejections, so the message is matched too. EC2 spells it Ipv4, not IPv4.
-func isInsufficientFreeIPv4AddressesOrPrefixes(err ec2types.CreateFleetError) bool {
-	return lo.FromPtr(err.ErrorCode) == "InvalidParameterValue" &&
-		strings.Contains(lo.FromPtr(err.ErrorMessage), "There aren't sufficient free Ipv4 addresses or prefixes")
 }
 
 func (p *DefaultProvider) checkODFallback(nodeClaim *karpv1.NodeClaim, instanceTypes []*cloudprovider.InstanceType, launchTemplateConfigs []ec2types.FleetLaunchTemplateConfigRequest) error {
@@ -549,9 +571,10 @@ func (p *DefaultProvider) getLaunchTemplateConfigs(
 	tags map[string]string,
 	tenancyType string,
 	prefixesUnavailable bool,
+	disablePreAttach bool,
 ) ([]ec2types.FleetLaunchTemplateConfigRequest, error) {
 	var launchTemplateConfigs []ec2types.FleetLaunchTemplateConfigRequest
-	launchTemplates, err := p.launchTemplateProvider.EnsureAll(ctx, nodeClass, nodeClaim, instanceTypes, capacityType, tags, tenancyType, prefixesUnavailable)
+	launchTemplates, err := p.launchTemplateProvider.EnsureAll(ctx, nodeClass, nodeClaim, instanceTypes, capacityType, tags, tenancyType, prefixesUnavailable, disablePreAttach)
 	if err != nil {
 		return nil, fmt.Errorf("getting launch templates, %w", err)
 	}
@@ -667,6 +690,7 @@ func (p *DefaultProvider) updateUnavailableOfferingsCache(
 	fleetID string,
 	pgID string,
 	pgOpts []awscache.UnavailableOfferingsOption,
+	degrading bool,
 ) {
 
 	for _, err := range errs {
@@ -686,13 +710,18 @@ func (p *DefaultProvider) updateUnavailableOfferingsCache(
 			karpentermetrics.ReasonLabel:       reason,
 		})
 
-		if subnet := lo.FromPtr(overrides.SubnetId); awserrors.IsInsufficientFreeAddressesInSubnet(err) && subnet != "" {
+		// The prefix refusal is routed through the shared subnet ICE path here, which is what
+		// makes discovering it cost one call instead of an exponential ladder. It yields to the
+		// degrade: when the caller is about to re-issue without the address fields, the subnet is
+		// usable and must not be marked.
+		if subnet := lo.FromPtr(overrides.SubnetId); (awserrors.IsInsufficientFreeAddressesInSubnet(err) ||
+			(awserrors.IsInsufficientFreeIpv4AddressesOrPrefixes(err) && !degrading)) && subnet != "" {
 			p.unavailableOfferings.MarkSubnetUnavailable(subnet)
 			// When a Subnet is ICEd we update the subnet provider's availableIPAddressCache to ensure
 			// this subnet is sorted last for future launches
 			p.subnetProvider.UpdateICEdSubnet(subnet)
 		}
-		if subnet := lo.FromPtr(overrides.SubnetId); isInsufficientFreeIPv4AddressesOrPrefixes(err) && subnet != "" {
+		if subnet := lo.FromPtr(overrides.SubnetId); awserrors.IsInsufficientFreeIpv4AddressesOrPrefixes(err) && subnet != "" {
 			p.prefixUnavailableSubnets.SetDefault(subnet, true)
 		}
 	}

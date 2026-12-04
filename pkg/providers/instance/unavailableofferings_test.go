@@ -76,7 +76,7 @@ var _ = Describe("updateUnavailableOfferingsCache (reserved launch failures)", f
 		}
 	}
 	updateCache := func(errs ...ec2types.CreateFleetError) {
-		p.updateUnavailableOfferingsCache(context.Background(), errs, karpv1.CapacityTypeReserved, nil, instanceTypes, nil, "fleet-id", "", nil)
+		p.updateUnavailableOfferingsCache(context.Background(), errs, karpv1.CapacityTypeReserved, nil, instanceTypes, nil, "fleet-id", "", nil, false)
 	}
 
 	It("does not mark a full reservation (ReservationCapacityExceeded) unavailable — it stays Available but is zeroed", func() {

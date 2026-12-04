@@ -2912,7 +2912,7 @@ eviction-max-pod-grace-period = 10
 				for _, prefixesUnavailable := range []bool{false, true} {
 					awsEnv.LaunchTemplateCache.Flush()
 					awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
-					_, err := awsEnv.LaunchTemplateProvider.EnsureAll(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, map[string]string{}, string(ec2types.TenancyDefault), prefixesUnavailable)
+					_, err := awsEnv.LaunchTemplateProvider.EnsureAll(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, map[string]string{}, string(ec2types.TenancyDefault), prefixesUnavailable, false)
 					Expect(err).ToNot(HaveOccurred())
 					Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(1))
 					ni := awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Pop().LaunchTemplateData.NetworkInterfaces[0]
@@ -2939,7 +2939,7 @@ eviction-max-pod-grace-period = 10
 				for _, prefixesUnavailable := range []bool{false, true} {
 					awsEnv.LaunchTemplateCache.Flush()
 					awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
-					_, err := awsEnv.LaunchTemplateProvider.EnsureAll(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, map[string]string{}, string(ec2types.TenancyDefault), prefixesUnavailable)
+					_, err := awsEnv.LaunchTemplateProvider.EnsureAll(ctx, nodeClass, nc, its, karpv1.CapacityTypeOnDemand, map[string]string{}, string(ec2types.TenancyDefault), prefixesUnavailable, false)
 					Expect(err).ToNot(HaveOccurred())
 					Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(1))
 					input := awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Pop()
