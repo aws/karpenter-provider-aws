@@ -1,8 +1,8 @@
-NODEGROUP=$(aws eks list-nodegroups --cluster-name "${CLUSTER_NAME}" \
+SECURITY_GROUP_NODEGROUP=$(aws eks list-nodegroups --cluster-name "${CLUSTER_NAME}" \
     --query 'nodegroups[0]' --output text)
 
 LAUNCH_TEMPLATE=$(aws eks describe-nodegroup --cluster-name "${CLUSTER_NAME}" \
-    --nodegroup-name "${NODEGROUP}" --query 'nodegroup.launchTemplate.{id:id,version:version}' \
+    --nodegroup-name "${SECURITY_GROUP_NODEGROUP}" --query 'nodegroup.launchTemplate.{id:id,version:version}' \
     --output text | tr -s "\t" ",")
 
 # If your EKS setup is configured to use only Cluster security group, then please execute -
