@@ -38,6 +38,8 @@ spec:
 
 - `ReplaceInstance`: today's behavior.
 - `ReplaceRootVolume`: prefer an in-place root volume replacement for AMI drift. Falls back to replacing the instance whenever a safety check fails or the swap fails.
+  Takes effect only with the `RebootForDrift` AWS feature gate enabled (alpha, disabled by default, like `RebootForRepair`).
+  With the gate disabled, the provider ignores `amiDriftPolicy` and AMI drift replaces instances.
 
 Each entry in `status.amis` reports whether that AMI can be swapped in place:
 
@@ -92,7 +94,7 @@ This section uses "the `Reboot` action" for what `GetDriftStatus` returns and "`
 
 1. **Decide.** `GetDriftStatus` returns `NoOp` when nothing drifted.
    It returns the `Reboot` action only when all of these hold, and `Replace` otherwise:
-   - `amiDriftPolicy` is `ReplaceRootVolume` and `AMIDrift` is the only drift reason.
+   - The `RebootForDrift` feature gate is enabled, `amiDriftPolicy` is `ReplaceRootVolume` and `AMIDrift` is the only drift reason.
    - The target AMI passes the AMI-level gates, including the [authorization check](#authorization-check), in its `status.amis[].inPlaceUpgrade` entry.
      The target is the AMI the NodeClaim would launch with now.
    - The node passes the node-level checks listed under Proposed Spec, against the target AMI and the running instance.
@@ -123,7 +125,7 @@ Implementation details are in the [appendix](#appendix-implementation-details).
 #### Authorization Check
 
 A missing permission would otherwise make every task lookup or swap fail, so AMI drift would be silently blocked: the node is never marked `Drifted`, never rebooted and never replaced.
-When `amiDriftPolicy` is `ReplaceRootVolume`, a new EC2NodeClass sub-reconciler, next to the [existing ones](https://github.com/aws/karpenter-provider-aws/blob/0851e84c1e9987d9d2ad6836a45ea382452dc9e8/pkg/controllers/nodeclass/controller.go#L109-L116), dry runs the calls a swap makes for each resolved AMI:
+When the `RebootForDrift` feature gate is enabled and `amiDriftPolicy` is `ReplaceRootVolume`, a new EC2NodeClass sub-reconciler, next to the [existing ones](https://github.com/aws/karpenter-provider-aws/blob/0851e84c1e9987d9d2ad6836a45ea382452dc9e8/pkg/controllers/nodeclass/controller.go#L109-L116), dry runs the calls a swap makes for each resolved AMI:
 
 - `CreateReplaceRootVolumeTask` with `DryRun=true`, the task tags and the AMI, against a running instance of a NodeClaim on the EC2NodeClass.
   The instance is needed because the IAM statement is scoped by the instance's tags, and each AMI is checked because operators can narrow the image statement, for example with `ec2:Owner`.
@@ -234,8 +236,9 @@ Encrypted root volumes need the KMS permissions EC2 requires to detach them.
 - `status.amis[].inPlaceUpgrade` for AMI-level eligibility, with the failed gate as `reason`, and for missing swap permissions, `Unauthorized` with the denied call in `message`.
 - A NodeClaim event when AMI-only drift on a `ReplaceRootVolume` EC2NodeClass falls back to replacing the instance, naming the gate that failed (for example `SnapshotNotReadable`).
 - A counter of root volume replacement tasks by outcome (`succeeded`, `failed`, `failed-detached`), so operators can alert on failed swaps.
-- User docs tell operators to monitor for leaked root volumes after failed swaps: `available` volumes that carry the `kubernetes.io/cluster/<cluster>` and `karpenter.sh/nodepool` tags Karpenter puts on the volumes it launches.
-  Such a volume outlived its instance and can be deleted once its data is no longer needed.
+- User docs tell operators to check for leaked root volumes after failed swaps, which the task counter's `failed` outcome signals.
+  The `kubernetes.io/cluster/<cluster>` and `karpenter.sh/nodepool` tags Karpenter puts on the volumes it launches are not enough to find them, because users can keep volumes on purpose with [`deleteOnTermination: false`](https://karpenter.sh/docs/concepts/nodeclasses/#specblockdevicemappings).
+  The docs scope the check to `available` volumes with those tags from EC2NodeClasses whose root volume mapping does not set `deleteOnTermination: false`; such a volume outlived its instance and can be deleted once its data is no longer needed.
 - Swap duration comes from core's existing reboot histograms, `karpenter_nodes_reboot_duration_seconds` and `karpenter_nodes_reboot_recovery_duration_seconds` ([metrics.go](https://github.com/kubernetes-sigs/karpenter/blob/dbc3490/pkg/controllers/nodeclaim/reboot/metrics.go#L64-L89)), which cover every reboot. [In-Place Drift Remediation](https://github.com/kubernetes-sigs/karpenter/pull/3460) adds a disruption reason label so drift swaps can be told apart from repair reboots, which gives Beta the duration data it needs.
 
 ### Edge Cases
@@ -266,6 +269,7 @@ Rejected because they bypass disruption budgets, drains and drift state, and rac
 ### Garbage collect leaked root volumes
 
 Tag the current root with `karpenter.k8s.aws/replaced-root-volume` before creating the task, and periodically delete `available` volumes that carry that tag and the cluster tag after a grace period.
+A sweeper cannot rely on the `kubernetes.io/cluster/<cluster>` and `karpenter.sh/nodepool` tags alone, because users can keep volumes on purpose with `deleteOnTermination: false`, so it needs a tag only a swap sets.
 Deferred: leaks need a task to fail partway through, which is rare, and deleting volumes is a new destructive action for Karpenter.
 A follow-up issue tracks it after the implementation merges.
 
@@ -273,13 +277,15 @@ A follow-up issue tracks it after the implementation merges.
 
 - `amiDriftPolicy` defaults to `ReplaceInstance` and is excluded from the drift hash.
   Upgrading changes nothing.
-- Opting in needs the IAM above.
+- Opting in needs the `RebootForDrift` feature gate and the IAM above.
+  With the gate disabled, `GetDriftStatus` never returns the `Reboot` action for drift, so drift behaves as it does today.
   Without it, the [authorization check](#authorization-check) marks the AMIs `Unauthorized` and AMI drift keeps replacing instances, as with `ReplaceInstance`, with an event naming the reason.
 
 ## Graduation Criteria
 
-- **Alpha:** opt-in through `amiDriftPolicy` with no feature gate, AWS as the first provider. Proves the gates on real fleets.
-- **Beta:** after production data on swap duration across instance types. `amiDriftPolicy` keeps defaulting to `ReplaceInstance`, because launching a replacement before terminating is faster, so in-place stays opt-in per EC2NodeClass for nodes whose instance-store data must survive.
+- **Alpha:** opt-in through the `RebootForDrift` AWS feature gate, documented as alpha and disabled by default like `RebootForRepair`, plus `amiDriftPolicy` per EC2NodeClass, with AWS as the first provider.
+  The gate keeps the static drift controller's use of `GetDriftStatus` to clusters that opt in. Proves the gates on real fleets.
+- **Beta:** after production data on swap duration across instance types, the gate is enabled by default. `amiDriftPolicy` keeps defaulting to `ReplaceInstance`, because launching a replacement before terminating is faster, so in-place stays opt-in per EC2NodeClass for nodes whose instance-store data must survive.
 
 ## Open Questions
 
