@@ -35,6 +35,12 @@ var _ = Describe("CreateFleet Batching", func() {
 
 	BeforeEach(func() {
 		fakeEC2API.Reset()
+		// The fake rejects launches from launch templates that don't exist
+		fakeEC2API.LaunchTemplates.Store("my-template", ec2types.LaunchTemplate{
+			LaunchTemplateName:  aws.String("my-template"),
+			LaunchTemplateId:    aws.String("lt-0123456789abcdef0"),
+			LatestVersionNumber: aws.Int64(1),
+		})
 		cfb = batcher.NewCreateFleetBatcher(ctx, fakeEC2API)
 	})
 
@@ -43,7 +49,8 @@ var _ = Describe("CreateFleet Batching", func() {
 			LaunchTemplateConfigs: []ec2types.FleetLaunchTemplateConfigRequest{
 				{
 					LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-						LaunchTemplateName: aws.String("my-template"),
+						LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+						Version:          aws.String("1"),
 					},
 					Overrides: []ec2types.FleetLaunchTemplateOverridesRequest{
 						{
@@ -82,7 +89,8 @@ var _ = Describe("CreateFleet Batching", func() {
 			LaunchTemplateConfigs: []ec2types.FleetLaunchTemplateConfigRequest{
 				{
 					LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-						LaunchTemplateName: aws.String("my-template"),
+						LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+						Version:          aws.String("1"),
 					},
 					Overrides: []ec2types.FleetLaunchTemplateOverridesRequest{
 						{
@@ -99,7 +107,8 @@ var _ = Describe("CreateFleet Batching", func() {
 			LaunchTemplateConfigs: []ec2types.FleetLaunchTemplateConfigRequest{
 				{
 					LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-						LaunchTemplateName: aws.String("my-template"),
+						LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+						Version:          aws.String("1"),
 					},
 					Overrides: []ec2types.FleetLaunchTemplateOverridesRequest{
 						{
@@ -152,7 +161,8 @@ var _ = Describe("CreateFleet Batching", func() {
 			LaunchTemplateConfigs: []ec2types.FleetLaunchTemplateConfigRequest{
 				{
 					LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-						LaunchTemplateName: aws.String("my-template"),
+						LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+						Version:          aws.String("1"),
 					},
 					Overrides: []ec2types.FleetLaunchTemplateOverridesRequest{
 						{
@@ -173,7 +183,8 @@ var _ = Describe("CreateFleet Batching", func() {
 					ErrorMessage: aws.String("some-error"),
 					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
 						LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecification{
-							LaunchTemplateName: aws.String("my-template"),
+							LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+							Version:          aws.String("1"),
 						},
 						Overrides: &ec2types.FleetLaunchTemplateOverrides{
 							AvailabilityZone: aws.String("us-east-1"),
@@ -185,7 +196,8 @@ var _ = Describe("CreateFleet Batching", func() {
 					ErrorMessage: aws.String("some-other-error"),
 					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
 						LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecification{
-							LaunchTemplateName: aws.String("my-template"),
+							LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+							Version:          aws.String("1"),
 						},
 						Overrides: &ec2types.FleetLaunchTemplateOverrides{
 							AvailabilityZone: aws.String("us-east-1"),
@@ -240,7 +252,8 @@ var _ = Describe("CreateFleet Batching", func() {
 			LaunchTemplateConfigs: []ec2types.FleetLaunchTemplateConfigRequest{
 				{
 					LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-						LaunchTemplateName: aws.String("my-template"),
+						LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+						Version:          aws.String("1"),
 					},
 					Overrides: []ec2types.FleetLaunchTemplateOverridesRequest{
 						{
@@ -261,7 +274,8 @@ var _ = Describe("CreateFleet Batching", func() {
 					ErrorMessage: aws.String("some-error"),
 					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
 						LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecification{
-							LaunchTemplateName: aws.String("my-template"),
+							LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+							Version:          aws.String("1"),
 						},
 						Overrides: &ec2types.FleetLaunchTemplateOverrides{
 							AvailabilityZone: aws.String("us-east-1"),
@@ -273,7 +287,8 @@ var _ = Describe("CreateFleet Batching", func() {
 					ErrorMessage: aws.String("some-other-error"),
 					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
 						LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecification{
-							LaunchTemplateName: aws.String("my-template"),
+							LaunchTemplateId: aws.String("lt-0123456789abcdef0"),
+							Version:          aws.String("1"),
 						},
 						Overrides: &ec2types.FleetLaunchTemplateOverrides{
 							AvailabilityZone: aws.String("us-east-1"),

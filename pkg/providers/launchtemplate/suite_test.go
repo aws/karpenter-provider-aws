@@ -37,6 +37,7 @@ import (
 	opstatus "github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -321,17 +322,12 @@ var _ = Describe("LaunchTemplate Provider", func() {
 		ExpectScheduled(ctx, env.Client, pod)
 
 		Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(BeNumerically("==", 1))
-		createFleetInput := awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Pop()
-		Expect(len(createFleetInput.LaunchTemplateConfigs)).To(BeNumerically("==", awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()))
+		Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.At(0).LaunchTemplateConfigs).To(HaveLen(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()))
 		Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(BeNumerically("==", 5))
 		awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(ltInput *ec2.CreateLaunchTemplateInput) {
-			launchTemplate, ok := lo.Find(createFleetInput.LaunchTemplateConfigs, func(ltConfig ec2types.FleetLaunchTemplateConfigRequest) bool {
-				return *ltConfig.LaunchTemplateSpecification.LaunchTemplateName == *ltInput.LaunchTemplateName
-			})
-			Expect(ok).To(BeTrue())
 			Expect(ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs.Encrypted).To(Equal(aws.Bool(true)))
-			Expect(*launchTemplate.LaunchTemplateSpecification.Version).To(Equal("$Latest"))
 		})
+		ExpectLaunchedFrom(createdLaunchTemplateNames())
 	})
 	It("should fail to provision if the instance profile isn't ready", func() {
 		nodeClass.Status.InstanceProfile = ""
@@ -404,7 +400,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			createFleetInput := awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Pop()
 			lts1 := sets.NewString()
 			for _, ltConfig := range createFleetInput.LaunchTemplateConfigs {
-				lts1.Insert(*ltConfig.LaunchTemplateSpecification.LaunchTemplateName)
+				lts1.Insert(*ltConfig.LaunchTemplateSpecification.LaunchTemplateId)
 			}
 
 			pod2 := coretest.UnschedulablePod(coretest.PodOptions{
@@ -420,9 +416,187 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			createFleetInput = awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Pop()
 			lts2 := sets.NewString()
 			for _, ltConfig := range createFleetInput.LaunchTemplateConfigs {
-				lts2.Insert(*ltConfig.LaunchTemplateSpecification.LaunchTemplateName)
+				lts2.Insert(*ltConfig.LaunchTemplateSpecification.LaunchTemplateId)
 			}
 			Expect(lts1.Equal(lts2)).To(BeTrue())
+		})
+		It("should create a new launch template instead of reusing one that exists in EC2 but not in the cache", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			firstNames := createdLaunchTemplateNames()
+			Expect(firstNames.Len()).To(BeNumerically(">", 0))
+
+			// Flushing doesn't delete the templates from EC2
+			awsEnv.LaunchTemplateCache.Flush()
+			awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+			awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Reset()
+			pod = coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			secondNames := createdLaunchTemplateNames()
+
+			// Each create gets a new random name under the same cache key
+			Expect(firstNames.Intersection(secondNames).Len()).To(Equal(0))
+			Expect(sets.List(firstNames.Union(secondNames))).To(HaveEach(MatchRegexp(`^karpenter\.k8s\.aws/[0-9]+-[a-z2-7]{26,}$`)))
+			Expect(deterministicNames(firstNames)).To(Equal(deterministicNames(secondNames)))
+			ExpectLaunchedFrom(secondNames)
+		})
+		It("should never launch from a launch template it didn't create", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+
+			squattedIDs := squatLaunchTemplates()
+			awsEnv.LaunchTemplateCache.Flush()
+			awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+			awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Reset()
+
+			pod = coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			ids := ExpectLaunchedFrom(createdLaunchTemplateNames())
+			Expect(ids.Intersection(squattedIDs).Len()).To(Equal(0))
+		})
+		It("should fail the launch rather than reuse an existing launch template when its create fails as already existing", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+
+			squatLaunchTemplates()
+			awsEnv.LaunchTemplateCache.Flush()
+			awsEnv.EC2API.CreateLaunchTemplateBehavior.Error.Set(&smithy.GenericAPIError{
+				Code:    "InvalidLaunchTemplateName.AlreadyExistsException",
+				Message: "Launch template name already in use.",
+			})
+			awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Reset()
+
+			pod = coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectNotScheduled(ctx, env.Client, pod)
+			Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(Equal(0))
+		})
+		It("should delete a launch template when it leaves the cache", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod()
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			Expect(awsEnv.LaunchTemplateCache.ItemCount()).To(BeNumerically(">", 0))
+
+			for key, item := range awsEnv.LaunchTemplateCache.Items() {
+				awsEnv.LaunchTemplateCache.Delete(key)
+				Expect(launchTemplateExists(aws.ToString(item.Object.(ec2types.LaunchTemplate).LaunchTemplateId))).To(BeFalse())
+			}
+		})
+		It("should delete a launch template whose cache entry expired before it was swept", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			expiredIDs := sets.New[string]()
+			for key, item := range awsEnv.LaunchTemplateCache.Items() {
+				expiredIDs.Insert(aws.ToString(item.Object.(ec2types.LaunchTemplate).LaunchTemplateId))
+				awsEnv.LaunchTemplateCache.Set(key, item.Object, time.Nanosecond)
+			}
+			Expect(expiredIDs.Len()).To(BeNumerically(">", 0))
+			// Expired, but not yet swept by the janitor
+			Expect(awsEnv.LaunchTemplateCache.Items()).To(BeEmpty())
+			Expect(awsEnv.LaunchTemplateCache.ItemCount()).To(Equal(expiredIDs.Len()))
+			awsEnv.EC2API.CreateLaunchTemplateBehavior.Reset()
+			awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Reset()
+
+			pod = coretest.UnschedulablePod(uniqueNodePodOptions)
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			ExpectLaunchedFrom(createdLaunchTemplateNames())
+			Expect(lo.NoneBy(sets.List(expiredIDs), launchTemplateExists)).To(BeTrue())
+		})
+		It("should delete the cluster's launch templates it isn't tracking, a grace period after election and then periodically", func() {
+			gcClock := clock.NewFakeClock(time.Now())
+			start := gcClock.Now()
+			clusterName := options.FromContext(ctx).ClusterName
+			clusterTag := func(cluster string) ec2types.Tag {
+				return ec2types.Tag{Key: aws.String(v1.EKSClusterNameTagKey), Value: aws.String(cluster)}
+			}
+			ownedTag := func(cluster string) ec2types.Tag {
+				return ec2types.Tag{Key: aws.String(fmt.Sprintf("kubernetes.io/cluster/%s", cluster)), Value: aws.String("owned")}
+			}
+			nodePoolTag := ec2types.Tag{Key: aws.String(karpv1.NodePoolLabelKey), Value: aws.String("default")}
+			karpenterTags := []ec2types.Tag{clusterTag(clusterName), ownedTag(clusterName), nodePoolTag}
+			exists := func(lt ec2types.LaunchTemplate) bool { return launchTemplateExists(aws.ToString(lt.LaunchTemplateId)) }
+			old := start.Add(-time.Hour)
+			leftovers := []ec2types.LaunchTemplate{
+				storeLaunchTemplate("karpenter.k8s.aws/123", karpenterTags, &old),
+				// Just older than the grace period at the first pass
+				storeLaunchTemplate("karpenter.k8s.aws/456-abc", karpenterTags, lo.ToPtr(start.Add(-time.Second))),
+			}
+			owned := storeLaunchTemplate("karpenter.k8s.aws/789-def", karpenterTags, &old)
+			kept := []ec2types.LaunchTemplate{
+				owned,
+				// Just within the grace period at the first pass
+				storeLaunchTemplate("karpenter.k8s.aws/654-ghi", karpenterTags, lo.ToPtr(start.Add(time.Second))),
+				storeLaunchTemplate("karpenter.k8s.aws/655-ghi", karpenterTags, nil),
+				storeLaunchTemplate("karpenter.k8s.aws/321", []ec2types.Tag{clusterTag("other-cluster"), ownedTag("other-cluster"), nodePoolTag}, &old),
+				storeLaunchTemplate("karpenter.k8s.aws/322", []ec2types.Tag{clusterTag(clusterName), ownedTag(clusterName)}, &old),
+				storeLaunchTemplate("karpenter.k8s.aws/323", []ec2types.Tag{clusterTag(clusterName), nodePoolTag}, &old),
+				storeLaunchTemplate("customer-launch-template", karpenterTags, &old),
+			}
+
+			ltCache := cache.New(time.Hour, 0)
+			// This controller created and tracks the owned template
+			ltCache.SetDefault("karpenter.k8s.aws/789", owned)
+			gcCtx, cancel := context.WithCancel(ctx)
+			DeferCleanup(cancel)
+			elected := make(chan struct{})
+			launchtemplate.NewDefaultProvider(gcCtx, ltCache, awsEnv.EC2API, nil, nil, nil, nil, nil, nil, elected, nil, "", launchtemplate.WithClock(gcClock))
+			// Nothing runs, or even starts waiting, before election
+			Consistently(gcClock.HasWaiters).Should(BeFalse())
+			close(elected)
+
+			// The first pass waits out the grace period after election
+			Eventually(gcClock.HasWaiters).Should(BeTrue())
+			gcClock.Step(5*time.Minute - time.Second)
+			Consistently(func() bool { return lo.EveryBy(leftovers, exists) }).Should(BeTrue())
+			gcClock.Step(time.Second)
+			Eventually(func() bool { return lo.NoneBy(leftovers, exists) }).Should(BeTrue())
+			Consistently(func() bool { return lo.EveryBy(kept, exists) }).Should(BeTrue())
+			// Leftovers are never added to the cache
+			Expect(ltCache.ItemCount()).To(Equal(1))
+
+			// Later passes run every interval
+			later := storeLaunchTemplate("karpenter.k8s.aws/987-xyz", karpenterTags, &old)
+			Eventually(gcClock.HasWaiters).Should(BeTrue())
+			gcClock.Step(10 * time.Minute)
+			Eventually(func() bool { return exists(later) }).Should(BeFalse())
+		})
+		It("should garbage collect templates tagged with an overridden NodePool tag key", func() {
+			DeferCleanup(func(key string) { v1.NodePoolTagKey = key }, v1.NodePoolTagKey)
+			v1.NodePoolTagKey = "eks:kubernetes-node-pool-name"
+			gcClock := clock.NewFakeClock(time.Now())
+			clusterName := options.FromContext(ctx).ClusterName
+			tags := func(nodePoolKey string) []ec2types.Tag {
+				return []ec2types.Tag{
+					{Key: aws.String(v1.EKSClusterNameTagKey), Value: aws.String(clusterName)},
+					{Key: aws.String(fmt.Sprintf("kubernetes.io/cluster/%s", clusterName)), Value: aws.String("owned")},
+					{Key: aws.String(nodePoolKey), Value: aws.String("default")},
+				}
+			}
+			old := gcClock.Now().Add(-time.Hour)
+			leftover := storeLaunchTemplate("karpenter.k8s.aws/123-abc", tags("eks:kubernetes-node-pool-name"), &old)
+			kept := storeLaunchTemplate("karpenter.k8s.aws/456-def", tags(karpv1.NodePoolLabelKey), &old)
+
+			gcCtx, cancel := context.WithCancel(ctx)
+			DeferCleanup(cancel)
+			elected := make(chan struct{})
+			launchtemplate.NewDefaultProvider(gcCtx, cache.New(time.Hour, 0), awsEnv.EC2API, nil, nil, nil, nil, nil, nil, elected, nil, "", launchtemplate.WithClock(gcClock))
+			close(elected)
+			Eventually(gcClock.HasWaiters).Should(BeTrue())
+			gcClock.Step(5 * time.Minute)
+			Eventually(func() bool { return launchTemplateExists(aws.ToString(leftover.LaunchTemplateId)) }).Should(BeFalse())
+			Expect(launchTemplateExists(aws.ToString(kept.LaunchTemplateId))).To(BeTrue())
 		})
 		It("should recover from an out-of-sync launch template cache", func() {
 			nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{MaxPods: lo.ToPtr(intstr.FromInt32(1))})
@@ -431,16 +605,16 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
 			ExpectScheduled(ctx, env.Client, pod)
 			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(BeNumerically("==", 2))
-			awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(ltInput *ec2.CreateLaunchTemplateInput) {
-				ltName := aws.ToString(ltInput.LaunchTemplateName)
-				lt, ok := awsEnv.LaunchTemplateCache.Get(ltName)
-				Expect(ok).To(Equal(true))
+			Expect(awsEnv.LaunchTemplateCache.ItemCount()).To(Equal(2))
+			staleIDs := sets.New[string]()
+			for key, item := range awsEnv.LaunchTemplateCache.Items() {
+				staleIDs.Insert(aws.ToString(item.Object.(ec2types.LaunchTemplate).LaunchTemplateId))
 				// Remove expiration from cached LT
-				awsEnv.LaunchTemplateCache.Set(ltName, lt, -1)
-			})
+				awsEnv.LaunchTemplateCache.Set(key, item.Object, -1)
+			}
 			awsEnv.EC2API.CreateFleetBehavior.Error.Set(&smithy.GenericAPIError{
-				Code:    "InvalidLaunchTemplateName.NotFoundException",
-				Message: "The launch template name is invalid.",
+				Code:    "InvalidLaunchTemplateId.NotFound",
+				Message: "The specified launch template, with template ID lt-0123456789abcdef0, does not exist.",
 			}, fake.MaxCalls(1))
 			pod = coretest.UnschedulablePod()
 			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
@@ -448,10 +622,15 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			// should call fleet twice. Once will fail on invalid LT and the next will succeed
 			Expect(awsEnv.EC2API.CreateFleetBehavior.FailedCalls()).To(BeNumerically("==", 1))
 			Expect(awsEnv.EC2API.CreateFleetBehavior.SuccessfulCalls()).To(BeNumerically("==", 2))
-
+			// The retry launched from new templates
+			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(BeNumerically(">", 2))
+			ids := ExpectLaunchedFrom(createdLaunchTemplateNames())
+			Expect(ids.Intersection(staleIDs).Len()).To(Equal(0))
+			// Dropped templates are left for garbage collection
+			Expect(lo.EveryBy(sets.List(staleIDs), launchTemplateExists)).To(BeTrue())
 		})
 		// Testing launch template hash key will produce unique hashes
-		It("should generate different launch template names based on amifamily option configuration", func() {
+		It("should generate different launch template cache keys based on amifamily option configuration", func() {
 			options := []*amifamily.Options{
 				{},
 				{ClusterName: "test-name"},
@@ -473,7 +652,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			Expect(len(launchtemplateResult)).To(BeNumerically("==", 11))
 			Expect(lo.Uniq(launchtemplateResult)).To(Equal(launchtemplateResult))
 		})
-		It("should not generate different launch template names based on CABundle and Labels", func() {
+		It("should not generate different launch template cache keys based on CABundle and Labels", func() {
 			options := []*amifamily.Options{
 				{},
 				{CABundle: lo.ToPtr("test-bundle")},
@@ -487,7 +666,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			Expect(len(lo.Uniq(launchtemplateResult))).To(BeNumerically("==", 1))
 			Expect(lo.Uniq(launchtemplateResult)[0]).To(Equal(launchtemplate.LaunchTemplateName(&amifamily.LaunchTemplate{Options: &amifamily.Options{}})))
 		})
-		It("should generate different launch template names based on kubelet configuration", func() {
+		It("should generate different launch template cache keys based on kubelet configuration", func() {
 			kubeletChanges := []*v1.ParsedKubeletConfig{
 				{},
 				{KubeReserved: map[string]string{string(corev1.ResourceCPU): "20"}},
@@ -504,7 +683,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			Expect(len(launchtemplateResult)).To(BeNumerically("==", 6))
 			Expect(lo.Uniq(launchtemplateResult)).To(Equal(launchtemplateResult))
 		})
-		It("should generate different launch template names based on the unparsed (passthrough) kubelet configuration", func() {
+		It("should generate different launch template cache keys based on the unparsed (passthrough) kubelet configuration", func() {
 			// UnparsedKubeletConfig holds raw JSON bytes. Hashing it as a set of bytes (rather than as a
 			// string) collides configs whose raw bytes are byte-permutations of one another, e.g. 12 vs 21.
 			kubeletChanges := []v1.KubeletConfiguration{
@@ -520,7 +699,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			Expect(len(launchtemplateResult)).To(BeNumerically("==", 3))
 			Expect(lo.Uniq(launchtemplateResult)).To(Equal(launchtemplateResult))
 		})
-		It("should generate different launch template names based on bootstrap configuration", func() {
+		It("should generate different launch template cache keys based on bootstrap configuration", func() {
 			bootstrapOptions := []*bootstrap.Options{
 				{},
 				{ClusterName: "test-name"},
@@ -540,7 +719,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			Expect(len(launchtemplateResult)).To(BeNumerically("==", 9))
 			Expect(lo.Uniq(launchtemplateResult)).To(Equal(launchtemplateResult))
 		})
-		It("should generate different launch template names based on launchtemplate option configuration", func() {
+		It("should generate different launch template cache keys based on launchtemplate option configuration", func() {
 			launchtemplates := []*amifamily.LaunchTemplate{
 				{},
 				{BlockDeviceMappings: []*v1.BlockDeviceMapping{{DeviceName: lo.ToPtr("test-block")}}},
@@ -557,7 +736,7 @@ var _ = Describe("LaunchTemplate Provider", func() {
 			Expect(len(launchtemplateResult)).To(BeNumerically("==", 7))
 			Expect(lo.Uniq(launchtemplateResult)).To(Equal(launchtemplateResult))
 		})
-		It("should not generate different launch template names based on instance types", func() {
+		It("should not generate different launch template cache keys based on instance types", func() {
 			launchtemplates := []*amifamily.LaunchTemplate{
 				{},
 				{InstanceTypes: []*corecloudprovider.InstanceType{{Name: "test-instance-type"}}},
@@ -2798,9 +2977,10 @@ eviction-max-pod-grace-period = 10
 			DescribeTable(
 				"should select correct ipFamily based on DNS ip",
 				func(ipFamily corev1.IPFamily) {
+					// Own cache, since a provider takes over its cache's eviction callback
 					provider := launchtemplate.NewDefaultProvider(
 						ctx,
-						awsEnv.LaunchTemplateCache,
+						cache.New(time.Hour, 0),
 						awsEnv.EC2API,
 						awsEnv.EKSAPI,
 						awsEnv.AMIResolver,
@@ -3144,8 +3324,10 @@ eviction-max-pod-grace-period = 10
 		Expect(createFleetInput.LaunchTemplateConfigs).To(HaveLen(3))
 		for _, ltc := range createFleetInput.LaunchTemplateConfigs {
 			Expect(ltc.Overrides).To(HaveLen(1))
-			Expect(launchTemplates).To(HaveKey(*ltc.LaunchTemplateSpecification.LaunchTemplateName))
-			lt := launchTemplates[*ltc.LaunchTemplateSpecification.LaunchTemplateName]
+			created, ok := awsEnv.EC2API.LaunchTemplateByID(aws.ToString(ltc.LaunchTemplateSpecification.LaunchTemplateId))
+			Expect(ok).To(BeTrue())
+			Expect(launchTemplates).To(HaveKey(*created.LaunchTemplateName))
+			lt := launchTemplates[*created.LaunchTemplateName]
 			cr, ok := lo.Find(crs, func(cr ec2types.CapacityReservation) bool {
 				return *cr.CapacityReservationId == *lt.LaunchTemplateData.CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationId
 			})
@@ -3448,4 +3630,83 @@ func ExpectParseNodeConfigKubeletField[T any](userData, fieldName string) T {
 func maxPodsOf(kc *v1.ParsedKubeletConfig) *int32 {
 	maxPods, _ := kc.MaxPodsValue()
 	return maxPods
+}
+
+// uniqueNodePodOptions forces each pod onto its own node, so each provisioning launches an instance
+var uniqueNodePodOptions = coretest.PodOptions{
+	ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"test-group": "unique-node"}},
+	PodAntiRequirements: []corev1.PodAffinityTerm{{
+		LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test-group": "unique-node"}},
+		TopologyKey:   corev1.LabelHostname,
+	}},
+}
+
+// launchTemplateExists returns whether the fake EC2 API holds a launch template with the ID
+func launchTemplateExists(id string) bool {
+	_, ok := awsEnv.EC2API.LaunchTemplateByID(id)
+	return ok
+}
+
+// storeLaunchTemplate stores a launch template in the fake EC2 API
+func storeLaunchTemplate(name string, tags []ec2types.Tag, createTime *time.Time) ec2types.LaunchTemplate {
+	lt := ec2types.LaunchTemplate{
+		LaunchTemplateName:  aws.String(name),
+		LaunchTemplateId:    aws.String(fake.LaunchTemplateID()),
+		LatestVersionNumber: aws.Int64(1),
+		CreateTime:          createTime,
+		Tags:                tags,
+	}
+	awsEnv.EC2API.LaunchTemplates.Store(lt.LaunchTemplateName, lt)
+	return lt
+}
+
+// createdLaunchTemplateNames returns the names of the launch templates Karpenter created
+func createdLaunchTemplateNames() sets.Set[string] {
+	names := sets.New[string]()
+	awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(input *ec2.CreateLaunchTemplateInput) {
+		names.Insert(aws.ToString(input.LaunchTemplateName))
+	})
+	return names
+}
+
+// deterministicNames strips the random suffix from each launch template name
+func deterministicNames(names sets.Set[string]) sets.Set[string] {
+	return sets.New(lo.Map(sets.List(names), func(name string, _ int) string { return name[:strings.LastIndex(name, "-")] })...)
+}
+
+// squatLaunchTemplates replaces Karpenter's templates with same-tag lookalikes and returns their IDs
+func squatLaunchTemplates() sets.Set[string] {
+	GinkgoHelper()
+	var created []ec2types.LaunchTemplate
+	awsEnv.EC2API.LaunchTemplates.Range(func(k, v any) bool {
+		created = append(created, v.(ec2types.LaunchTemplate))
+		awsEnv.EC2API.LaunchTemplates.Delete(k)
+		return true
+	})
+	Expect(created).ToNot(BeEmpty())
+	ids := sets.New[string]()
+	for _, lt := range created {
+		name := aws.ToString(lt.LaunchTemplateName)
+		Expect(name).To(ContainSubstring("-"))
+		for _, n := range []string{name, name[:strings.LastIndex(name, "-")]} {
+			ids.Insert(aws.ToString(storeLaunchTemplate(n, lt.Tags, nil).LaunchTemplateId))
+		}
+	}
+	return ids
+}
+
+// ExpectLaunchedFrom pops the last fleet request, checks it used only the named templates, and returns their IDs
+func ExpectLaunchedFrom(names sets.Set[string]) sets.Set[string] {
+	GinkgoHelper()
+	Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(BeNumerically(">", 0))
+	ids := sets.New[string]()
+	for _, ltc := range awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Pop().LaunchTemplateConfigs {
+		Expect(ltc.LaunchTemplateSpecification.LaunchTemplateName).To(BeNil())
+		Expect(aws.ToString(ltc.LaunchTemplateSpecification.Version)).To(Equal("1"))
+		lt, ok := awsEnv.EC2API.LaunchTemplateByID(aws.ToString(ltc.LaunchTemplateSpecification.LaunchTemplateId))
+		Expect(ok).To(BeTrue())
+		Expect(names.Has(aws.ToString(lt.LaunchTemplateName))).To(BeTrue())
+		ids.Insert(aws.ToString(lt.LaunchTemplateId))
+	}
+	return ids
 }
