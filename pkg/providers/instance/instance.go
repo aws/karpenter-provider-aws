@@ -544,8 +544,8 @@ func (p *DefaultProvider) getLaunchTemplateConfigs(
 		launchTemplateConfig := ec2types.FleetLaunchTemplateConfigRequest{
 			Overrides: p.getOverrides(launchTemplate.InstanceTypes, effectiveSubnets, requirements, launchTemplate.ImageID, launchTemplate.CapacityReservationID, launchTemplate.Zone != ""),
 			LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-				LaunchTemplateName: aws.String(launchTemplate.Name),
-				Version:            aws.String("$Latest"),
+				LaunchTemplateId: aws.String(launchTemplate.ID),
+				Version:          aws.String(launchTemplate.Version),
 			},
 		}
 		if len(launchTemplateConfig.Overrides) > 0 {

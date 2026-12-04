@@ -21,6 +21,7 @@ import (
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
+	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/util/version"
 
@@ -119,16 +120,6 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			})
 			// Cluster CIDR will only be resolved once per lifetime of the launch template provider, reset to nil between tests
 			awsEnv.LaunchTemplateProvider.ClusterCIDR.Store(nil)
-
-			// Mock EC2 Describe Launch Template API calls to ensure CreateLaunchTemplate validation passes
-			awsEnv.EC2API.DescribeLaunchTemplatesOutput.Set(&ec2.DescribeLaunchTemplatesOutput{
-				LaunchTemplates: []ec2types.LaunchTemplate{
-					{
-						LaunchTemplateName: aws.String("test-lt"),
-						LaunchTemplateId:   aws.String("lt-12345"),
-					},
-				},
-			})
 		})
 		DescribeTable(
 			"shouldn't resolve cluster CIDR for non-AL2023 NodeClasses",
@@ -709,6 +700,34 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			}, nodeclass.ConditionReasonRunInstancesAuthFailed,
 				"Controller isn't authorized to call ec2:RunInstances: User is not authorized to perform this operation due to a service control policy"),
 		)
+		// Only a RunInstances dry run checks that the template exists
+		It("should replace a cached launch template that a RunInstances dry run reports missing", func() {
+			ExpectApplied(ctx, env.Client, nodeClass)
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+			staleIDs := lo.Map(lo.Values(awsEnv.LaunchTemplateCache.Items()), func(item cache.Item, _ int) string {
+				return aws.ToString(item.Object.(ec2types.LaunchTemplate).LaunchTemplateId)
+			})
+			Expect(staleIDs).ToNot(BeEmpty())
+
+			awsEnv.ValidationCache.Flush()
+			awsEnv.EC2API.RunInstancesBehavior.Error.Set(&smithy.GenericAPIError{Code: "InvalidLaunchTemplateId.NotFound"}, fake.MaxCalls(4))
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+			cachedIDs := lo.Map(lo.Values(awsEnv.LaunchTemplateCache.Items()), func(item cache.Item, _ int) string {
+				return aws.ToString(item.Object.(ec2types.LaunchTemplate).LaunchTemplateId)
+			})
+			Expect(lo.Intersect(staleIDs, cachedIDs)).To(BeEmpty())
+
+			awsEnv.ValidationCache.Flush()
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+			nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+			Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+			// Validation succeeded with a new template, not the stale one
+			recoveredIDs := lo.Map(lo.Values(awsEnv.LaunchTemplateCache.Items()), func(item cache.Item, _ int) string {
+				return aws.ToString(item.Object.(ec2types.LaunchTemplate).LaunchTemplateId)
+			})
+			Expect(recoveredIDs).ToNot(BeEmpty())
+			Expect(lo.Intersect(staleIDs, recoveredIDs)).To(BeEmpty())
+		})
 		It("should succeed RunInstances validation when first subnet returns 500 but another subnet succeeds", func() {
 			// Fail the first RunInstances call (first subnet) with a server error,
 			// then let subsequent calls (remaining subnets) succeed via the default dry-run path
@@ -1035,6 +1054,8 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 		ExpectApplied(ctx, env.Client, nodeClass)
 
 		awsEnv.EC2API.Reset()
+		// Resetting the fake deletes its launch templates, so drop the cached ones too
+		awsEnv.LaunchTemplateCache.Flush()
 		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
 

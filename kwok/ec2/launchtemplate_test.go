@@ -58,7 +58,7 @@ var _ = Describe("LaunchTemplates", func() {
 			readBackupCompleted: readBackupCompleted,
 		}
 		nodeClass = &v1.EC2NodeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
-		// startAsync never closes, so the provider doesn't hydrate its cache
+		// startAsync never closes, so the provider doesn't garbage collect
 		provider = launchtemplate.NewDefaultProvider(ctx, cache.New(time.Hour, time.Hour), client, nil, nil, nil, nil, nil, nil, make(chan struct{}), nil, "")
 	})
 	AfterEach(func() {
@@ -87,7 +87,7 @@ var _ = Describe("LaunchTemplates", func() {
 	}
 
 	It("should reject a second create of the same name and let DeleteAll finish", func() {
-		// The provider creates before describing, so a cache miss on an existing template calls create again
+		// EC2 rejects a duplicate name; DeleteAll must still finish
 		Expect(create()).To(Succeed())
 		err := create()
 
@@ -112,7 +112,7 @@ var _ = Describe("LaunchTemplates", func() {
 		}
 	})
 	It("should free the name when a template is deleted by ID", func() {
-		// The provider's cache eviction deletes by ID, then a later launch creates the name again
+		// Deleting by ID frees the name
 		Expect(create()).To(Succeed())
 		out, err := client.DescribeLaunchTemplates(ctx, &ec2.DescribeLaunchTemplatesInput{LaunchTemplateNames: []string{ltName}})
 		Expect(err).ToNot(HaveOccurred())

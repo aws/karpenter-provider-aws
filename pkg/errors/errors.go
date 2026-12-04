@@ -25,6 +25,8 @@ import (
 
 const (
 	launchTemplateNameNotFoundCode                 = "InvalidLaunchTemplateName.NotFoundException"
+	launchTemplateIDNotFoundCode                   = "InvalidLaunchTemplateId.NotFound"
+	launchTemplateVersionNotFoundCode              = "InvalidLaunchTemplateId.VersionNotFound"
 	RunInstancesInvalidParameterValueCode          = "InvalidParameterValue"
 	DryRunOperationErrorCode                       = "DryRunOperation"
 	UnauthorizedOperationErrorCode                 = "UnauthorizedOperation"
@@ -46,10 +48,15 @@ var (
 		"InvalidCapacityReservationId.NotFound",
 		"InvalidInstanceID.NotFound",
 		launchTemplateNameNotFoundCode,
-		"InvalidLaunchTemplateId.NotFound",
+		launchTemplateIDNotFoundCode,
 		"QueueDoesNotExist",
 		"NoSuchEntity",
 		"ParameterNotFound",
+	)
+	launchTemplateNotFoundErrorCodes = sets.New(
+		launchTemplateNameNotFoundCode,
+		launchTemplateIDNotFoundCode,
+		launchTemplateVersionNotFoundCode,
 	)
 	alreadyExistsErrorCodes = sets.New(
 		"EntityAlreadyExists",
@@ -222,7 +229,7 @@ func IsLaunchTemplateNotFound(err error) bool {
 		return false
 	}
 	if apiErr, ok := lo.ErrorsAs[smithy.APIError](err); ok {
-		return apiErr.ErrorCode() == launchTemplateNameNotFoundCode
+		return launchTemplateNotFoundErrorCodes.Has(apiErr.ErrorCode())
 	}
 	return false
 }
@@ -272,7 +279,7 @@ func ToReasonMessage(err error) (string, string) {
 	if strings.Contains(err.Error(), "iamInstanceProfile.name is invalid") {
 		return "InstanceProfileNameInvalid", "Instance profile name used from EC2NodeClass status does not exist"
 	}
-	if strings.Contains(err.Error(), "InvalidLaunchTemplateId.NotFound") {
+	if lo.SomeBy(launchTemplateNotFoundErrorCodes.UnsortedList(), func(code string) bool { return strings.Contains(err.Error(), code) }) {
 		return "LaunchTemplateNotFound", "Launch template used for instance launch wasn't found"
 	}
 	if strings.Contains(err.Error(), "User data is limited to") {
