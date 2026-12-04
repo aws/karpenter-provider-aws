@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,7 +73,7 @@ type EC2Behavior struct {
 
 	Subnets                               sync.Map
 	LaunchTemplates                       sync.Map
-	launchTemplatesToCapacityReservations sync.Map // map[lt-name]cr-id
+	launchTemplatesToCapacityReservations sync.Map // map[lt-id]cr-id
 }
 
 type EC2API struct {
@@ -126,8 +127,27 @@ func (e *EC2API) Reset() {
 	e.RunInstancesBehavior.Reset()
 }
 
+// validateLaunchTemplateSpecification requires an ID and a pinned version, never a name, $Latest or $Default
+func validateLaunchTemplateSpecification(id, name, version *string) error {
+	if aws.ToString(id) == "" || name != nil {
+		return fmt.Errorf("launch template must be referenced by id, not name")
+	}
+	if v, err := strconv.ParseInt(aws.ToString(version), 10, 64); err != nil || v < 1 {
+		return fmt.Errorf("launch template version must be a pinned version number, got %q", aws.ToString(version))
+	}
+	return nil
+}
+
 // nolint: gocyclo
 func (e *EC2API) CreateFleet(_ context.Context, input *ec2.CreateFleetInput, _ ...func(*ec2.Options)) (*ec2.CreateFleetOutput, error) {
+	for _, ltc := range input.LaunchTemplateConfigs {
+		if ltc.LaunchTemplateSpecification == nil {
+			return nil, fmt.Errorf("missing launch template specification")
+		}
+		if err := validateLaunchTemplateSpecification(ltc.LaunchTemplateSpecification.LaunchTemplateId, ltc.LaunchTemplateSpecification.LaunchTemplateName, ltc.LaunchTemplateSpecification.Version); err != nil {
+			return nil, err
+		}
+	}
 	return e.CreateFleetBehavior.Invoke(input, func(input *ec2.CreateFleetInput) (*ec2.CreateFleetOutput, error) {
 		if input.DryRun != nil && *input.DryRun {
 			err := e.CreateFleetBehavior.Error.Get()
@@ -140,8 +160,11 @@ func (e *EC2API) CreateFleet(_ context.Context, input *ec2.CreateFleetInput, _ .
 			return nil, err
 		}
 
-		if input.LaunchTemplateConfigs[0].LaunchTemplateSpecification.LaunchTemplateName == nil {
-			return nil, fmt.Errorf("missing launch template name")
+		// Like EC2, fail when a referenced template or version doesn't exist
+		for _, ltc := range input.LaunchTemplateConfigs {
+			if err := e.launchTemplateExists(ltc.LaunchTemplateSpecification.LaunchTemplateId, ltc.LaunchTemplateSpecification.Version); err != nil {
+				return nil, err
+			}
 		}
 		var instanceIds []string
 		var icedPools []CapacityPool
@@ -170,7 +193,7 @@ func (e *EC2API) CreateFleet(_ context.Context, input *ec2.CreateFleetInput, _ .
 					continue
 				}
 
-				if crID, ok := e.launchTemplatesToCapacityReservations.Load(*ltc.LaunchTemplateSpecification.LaunchTemplateName); ok {
+				if crID, ok := e.launchTemplatesToCapacityReservations.Load(*ltc.LaunchTemplateSpecification.LaunchTemplateId); ok {
 					if cr, ok := lo.Find(e.DescribeCapacityReservationsOutput.Clone().CapacityReservations, func(cr ec2types.CapacityReservation) bool {
 						return *cr.CapacityReservationId == crID.(string)
 					}); !ok || *cr.AvailableInstanceCount == 0 {
@@ -284,10 +307,20 @@ func (e *EC2API) CreateLaunchTemplate(ctx context.Context, input *ec2.CreateLaun
 			defer e.NextError.Reset()
 			return nil, e.NextError.Get()
 		}
-		launchTemplate := ec2types.LaunchTemplate{LaunchTemplateName: input.LaunchTemplateName}
+		ltTags, _ := lo.Find(input.TagSpecifications, func(t ec2types.TagSpecification) bool {
+			return t.ResourceType == ec2types.ResourceTypeLaunchTemplate
+		})
+		launchTemplate := ec2types.LaunchTemplate{
+			LaunchTemplateName:   input.LaunchTemplateName,
+			LaunchTemplateId:     aws.String(LaunchTemplateID()),
+			DefaultVersionNumber: aws.Int64(1),
+			LatestVersionNumber:  aws.Int64(1),
+			CreateTime:           aws.Time(time.Now()),
+			Tags:                 ltTags.Tags,
+		}
 		e.LaunchTemplates.Store(input.LaunchTemplateName, launchTemplate)
 		if crs := input.LaunchTemplateData.CapacityReservationSpecification; crs != nil && crs.CapacityReservationPreference == ec2types.CapacityReservationPreferenceCapacityReservationsOnly {
-			e.launchTemplatesToCapacityReservations.Store(*input.LaunchTemplateName, *crs.CapacityReservationTarget.CapacityReservationId)
+			e.launchTemplatesToCapacityReservations.Store(*launchTemplate.LaunchTemplateId, *crs.CapacityReservationTarget.CapacityReservationId)
 		}
 		return &ec2.CreateLaunchTemplateOutput{LaunchTemplate: lo.ToPtr(launchTemplate)}, nil
 	})
@@ -474,8 +507,51 @@ func (e *EC2API) DeleteLaunchTemplate(_ context.Context, input *ec2.DeleteLaunch
 		defer e.NextError.Reset()
 		return nil, e.NextError.Get()
 	}
-	e.LaunchTemplates.Delete(input.LaunchTemplateName)
+	deleted := false
+	e.LaunchTemplates.Range(func(k, v any) bool {
+		lt := v.(ec2types.LaunchTemplate)
+		if (input.LaunchTemplateId != nil && aws.ToString(lt.LaunchTemplateId) == aws.ToString(input.LaunchTemplateId)) ||
+			(input.LaunchTemplateName != nil && aws.ToString(lt.LaunchTemplateName) == aws.ToString(input.LaunchTemplateName)) {
+			e.LaunchTemplates.Delete(k)
+			deleted = true
+		}
+		return true
+	})
+	if !deleted {
+		return nil, launchTemplateNotFoundError(input.LaunchTemplateId != nil)
+	}
 	return nil, nil
+}
+
+// LaunchTemplateByID returns the stored launch template with the ID
+func (e *EC2API) LaunchTemplateByID(id string) (ec2types.LaunchTemplate, bool) {
+	var found ec2types.LaunchTemplate
+	ok := false
+	e.LaunchTemplates.Range(func(_, v any) bool {
+		if lt := v.(ec2types.LaunchTemplate); aws.ToString(lt.LaunchTemplateId) == id {
+			found, ok = lt, true
+		}
+		return !ok
+	})
+	return found, ok
+}
+
+func (e *EC2API) launchTemplateExists(id, version *string) error {
+	lt, ok := e.LaunchTemplateByID(aws.ToString(id))
+	if !ok {
+		return launchTemplateNotFoundError(true)
+	}
+	if v, _ := strconv.ParseInt(aws.ToString(version), 10, 64); v > aws.ToInt64(lt.LatestVersionNumber) {
+		return &smithy.GenericAPIError{Code: "InvalidLaunchTemplateId.VersionNotFound", Message: "The specified launch template version does not exist."}
+	}
+	return nil
+}
+
+func launchTemplateNotFoundError(byID bool) error {
+	if byID {
+		return &smithy.GenericAPIError{Code: "InvalidLaunchTemplateId.NotFound", Message: "The specified launch template does not exist."}
+	}
+	return &smithy.GenericAPIError{Code: "InvalidLaunchTemplateName.NotFoundException", Message: "The specified launch template does not exist."}
 }
 
 func (e *EC2API) DescribeSubnets(_ context.Context, input *ec2.DescribeSubnetsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error) {
@@ -630,10 +706,21 @@ func (e *EC2API) DescribeSpotPriceHistory(_ context.Context, input *ec2.Describe
 }
 
 func (e *EC2API) RunInstances(ctx context.Context, input *ec2.RunInstancesInput, optFns ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
+	if lt := input.LaunchTemplate; lt != nil {
+		if err := validateLaunchTemplateSpecification(lt.LaunchTemplateId, lt.LaunchTemplateName, lt.Version); err != nil {
+			return nil, err
+		}
+	}
 	return e.RunInstancesBehavior.Invoke(input, func(input *ec2.RunInstancesInput) (*ec2.RunInstancesOutput, error) {
 		if !e.NextError.IsNil() {
 			defer e.NextError.Reset()
 			return nil, e.NextError.Get()
+		}
+		// Like EC2, a RunInstances dry run fails when the template or version doesn't exist
+		if lt := input.LaunchTemplate; lt != nil {
+			if err := e.launchTemplateExists(lt.LaunchTemplateId, lt.Version); err != nil {
+				return nil, err
+			}
 		}
 		if lo.FromPtr(input.DryRun) {
 			return &ec2.RunInstancesOutput{}, &smithy.GenericAPIError{

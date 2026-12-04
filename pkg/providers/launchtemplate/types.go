@@ -41,6 +41,8 @@ type Provider interface {
 
 type LaunchTemplate struct {
 	Name                  string
+	ID                    string // Launches reference ID and Version, never Name
+	Version               string
 	InstanceTypes         []*cloudprovider.InstanceType
 	ImageID               string
 	CapacityReservationID string
@@ -106,7 +108,7 @@ func (b *CreateLaunchTemplateInputBuilder) Build(ctx context.Context) *ec2.Creat
 	}
 	networkInterfaces := generateNetworkInterfaces(b.options, b.clusterIPFamily)
 	lt := &ec2.CreateLaunchTemplateInput{
-		LaunchTemplateName: lo.ToPtr(LaunchTemplateName(b.options)),
+		LaunchTemplateName: lo.ToPtr(uniqueLaunchTemplateName(b.options)),
 		LaunchTemplateData: &ec2types.RequestLaunchTemplateData{
 			BlockDeviceMappings: blockDeviceMappings(b.options.BlockDeviceMappings),
 			CpuOptions:          cpuOptions(b.options.CPUOptions),
