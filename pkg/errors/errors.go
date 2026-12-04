@@ -36,6 +36,11 @@ const (
 )
 
 var (
+	notEnoughFreeAddressesMessages = []string{
+		"Not enough free addresses in subnet",
+		"There aren't sufficient free Ipv4 addresses or prefixes",
+	}
+
 	// This is not an exhaustive list, add to it as needed
 	notFoundErrorCodes = sets.New(
 		"InvalidCapacityReservationId.NotFound",
@@ -178,7 +183,7 @@ func IgnoreServerError(err error) error {
 // IsUnfulfillableCapacity returns true if the Fleet err means capacity is temporarily unavailable for launching. This
 // could be due to account limits, insufficient ec2 capacity, etc.
 func IsUnfulfillableCapacity(err ec2types.CreateFleetError) bool {
-	return unfulfillableCapacityErrorCodes.Has(*err.ErrorCode)
+	return unfulfillableCapacityErrorCodes.Has(*err.ErrorCode) || isNotEnoughFreeAddressesInSubnet(err)
 }
 
 func IsServiceLinkedRoleCreationNotPermitted(err ec2types.CreateFleetError) bool {
@@ -186,7 +191,15 @@ func IsServiceLinkedRoleCreationNotPermitted(err ec2types.CreateFleetError) bool
 }
 
 func IsInsufficientFreeAddressesInSubnet(err ec2types.CreateFleetError) bool {
-	return *err.ErrorCode == InsufficientFreeAddressesInSubnetErrorCode
+	return *err.ErrorCode == InsufficientFreeAddressesInSubnetErrorCode || isNotEnoughFreeAddressesInSubnet(err)
+}
+
+func isNotEnoughFreeAddressesInSubnet(err ec2types.CreateFleetError) bool {
+	return lo.FromPtr(err.ErrorCode) == RunInstancesInvalidParameterValueCode && hasNotEnoughFreeAddressesMessage(lo.FromPtr(err.ErrorMessage))
+}
+
+func hasNotEnoughFreeAddressesMessage(msg string) bool {
+	return lo.ContainsBy(notEnoughFreeAddressesMessages, func(m string) bool { return strings.Contains(msg, m) })
 }
 
 // IsSpreadPlacementGroupLimitError returns true if the fleet error indicates that
@@ -294,7 +307,7 @@ func ToReasonMessage(err error) (string, string) {
 	if strings.Contains(err.Error(), "VcpuLimitExceeded") {
 		return "VCPULimitExceeded", "An instance was requested that would exceed your VCPU quota"
 	}
-	if strings.Contains(err.Error(), "InsufficientFreeAddressesInSubnet") {
+	if strings.Contains(err.Error(), "InsufficientFreeAddressesInSubnet") || hasNotEnoughFreeAddressesMessage(err.Error()) {
 		return "InsufficientFreeAddressesInSubnet", "There are not enough free IP addresses to launch an instance in this subnet"
 	}
 	return "LaunchFailed", "Instance launch failed"

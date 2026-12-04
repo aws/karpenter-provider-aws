@@ -874,6 +874,69 @@ var _ = Describe("InstanceProvider", func() {
 			},
 		),
 	)
+	DescribeTable("should treat a subnet without room for the requested secondary addresses or prefixes as out of IPs", func(message string) {
+		nodeClass.Status.Subnets = []v1.Subnet{
+			{ID: "subnet-1a-1", Zone: "test-zone-1a", ZoneID: "use1-az1"},
+			{ID: "subnet-1b-1", Zone: "test-zone-1b", ZoneID: "use1-az2"},
+		}
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
+			Errors: []ec2types.CreateFleetError{
+				{
+					ErrorCode:    lo.ToPtr("InvalidParameterValue"),
+					ErrorMessage: lo.ToPtr(message),
+					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+						Overrides: &ec2types.FleetLaunchTemplateOverrides{
+							InstanceType:     "m5.xlarge",
+							AvailabilityZone: lo.ToPtr("test-zone-1a"),
+							SubnetId:         lo.ToPtr("subnet-1a-1"),
+						},
+					},
+				},
+			},
+		})
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
+		Expect(instance).To(BeNil())
+		for _, it := range instanceTypes {
+			Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable(ec2types.InstanceType(it.Name), "test-zone-1a", test.GetSubnetsFromZone("test-zone-1a", nodeClass.ZoneInfo()), "on-demand")).To(BeTrue())
+			Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable(ec2types.InstanceType(it.Name), "test-zone-1b", test.GetSubnetsFromZone("test-zone-1b", nodeClass.ZoneInfo()), "on-demand")).To(BeFalse())
+		}
+	},
+		Entry("secondary IPs", "Not enough free addresses in subnet subnet-1a-1"),
+		Entry("prefixes", "There aren't sufficient free Ipv4 addresses or prefixes"),
+	)
+	It("should not treat other InvalidParameterValue errors as out of IPs", func() {
+		nodeClass.Status.Subnets = []v1.Subnet{{ID: "subnet-1a-1", Zone: "test-zone-1a", ZoneID: "use1-az1"}}
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
+			Errors: []ec2types.CreateFleetError{
+				{
+					ErrorCode:    lo.ToPtr("InvalidParameterValue"),
+					ErrorMessage: lo.ToPtr("Value (eks-test) for parameter iamInstanceProfile.name is invalid"),
+					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+						Overrides: &ec2types.FleetLaunchTemplateOverrides{
+							InstanceType:     "m5.xlarge",
+							AvailabilityZone: lo.ToPtr("test-zone-1a"),
+							SubnetId:         lo.ToPtr("subnet-1a-1"),
+						},
+					},
+				},
+			},
+		})
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).To(HaveOccurred())
+		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeFalse())
+		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.xlarge", "test-zone-1a", test.GetSubnetsFromZone("test-zone-1a", nodeClass.ZoneInfo()), "on-demand")).To(BeFalse())
+	})
 	It("should deprioritize subnets on subsequent launches after subnet IP exhaustion", func() {
 		awsEnv.EC2API.DescribeSubnetsBehavior.Output.Set(&ec2.DescribeSubnetsOutput{
 			Subnets: []ec2types.Subnet{
