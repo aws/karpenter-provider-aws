@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 
@@ -183,6 +184,18 @@ var _ = Describe("NodeClass Termination", func() {
 		Expect(ok).To(BeFalse())
 		_, ok = awsEnv.EC2API.LaunchTemplates.Load(ltName2)
 		Expect(ok).To(BeFalse())
+		ExpectNotFound(ctx, env.Client, nodeClass)
+	})
+	It("should finish deleting when a launch template was already deleted", func() {
+		// Describe lists a template that eviction or garbage collection already deleted
+		awsEnv.EC2API.DescribeLaunchTemplatesOutput.Set(&ec2.DescribeLaunchTemplatesOutput{
+			LaunchTemplates: []ec2types.LaunchTemplate{{LaunchTemplateName: aws.String(fake.LaunchTemplateName()), LaunchTemplateId: aws.String(fake.LaunchTemplateID())}},
+		})
+		controllerutil.AddFinalizer(nodeClass, v1.TerminationFinalizer)
+		ExpectApplied(ctx, env.Client, nodeClass)
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		Expect(env.Client.Delete(ctx, nodeClass)).To(Succeed())
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 		ExpectNotFound(ctx, env.Client, nodeClass)
 	})
 	It("should succeed to delete the instance profile with no NodeClaims", func() {
