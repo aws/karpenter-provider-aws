@@ -331,7 +331,7 @@ func (c *Client) DescribeLaunchTemplates(_ context.Context, input *ec2.DescribeL
 			raw, ok := c.launchTemplates.Load(id)
 			if !ok {
 				return nil, &smithy.GenericAPIError{
-					Code:    "InvalidLaunchTemplateId.NotFoundException",
+					Code:    "InvalidLaunchTemplateId.NotFound",
 					Message: "At least one of the launch templates specified in the request does not exist",
 				}
 			}
@@ -412,15 +412,19 @@ func (c *Client) CreateFleet(ctx context.Context, input *ec2.CreateFleetInput, _
 		if ltConfig.LaunchTemplateSpecification.LaunchTemplateName != nil {
 			raw, ok := c.launchTemplateNameToID.Load(lo.FromPtr(ltConfig.LaunchTemplateSpecification.LaunchTemplateName))
 			if !ok {
-				// TODO: Eventually we should make this a real NotFound error returned by the AWS API
-				return nil, fmt.Errorf("launch template not found")
+				return nil, &smithy.GenericAPIError{
+					Code:    "InvalidLaunchTemplateName.NotFoundException",
+					Message: "The specified launch template does not exist.",
+				}
 			}
 			ltID = raw.(string)
 		}
 		raw, ok := c.launchTemplates.Load(ltID)
 		if !ok {
-			// TODO: Eventually we should make this a real NotFound error returned by the AWS API
-			return nil, fmt.Errorf("launch template not found")
+			return nil, &smithy.GenericAPIError{
+				Code:    "InvalidLaunchTemplateId.NotFound",
+				Message: fmt.Sprintf("The specified launch template, with template id %s, does not exist.", ltID),
+			}
 		}
 		lt := raw.(lo.Tuple2[*ec2types.LaunchTemplate, *ec2types.RequestLaunchTemplateData])
 		for _, override := range ltConfig.Overrides {
@@ -820,8 +824,8 @@ func (c *Client) CreateLaunchTemplate(_ context.Context, input *ec2.CreateLaunch
 	})
 	lt := &ec2types.LaunchTemplate{
 		CreateTime:           lo.ToPtr(c.clock.Now()),
-		DefaultVersionNumber: lo.ToPtr[int64](0),
-		LatestVersionNumber:  lo.ToPtr[int64](0),
+		DefaultVersionNumber: lo.ToPtr[int64](1),
+		LatestVersionNumber:  lo.ToPtr[int64](1),
 		LaunchTemplateId:     lo.ToPtr(launchTemplateID),
 		LaunchTemplateName:   input.LaunchTemplateName,
 		Tags:                 ltTags.Tags,
@@ -868,7 +872,7 @@ func (c *Client) DeleteLaunchTemplate(_ context.Context, input *ec2.DeleteLaunch
 	raw, ok := c.launchTemplates.LoadAndDelete(launchTemplateID)
 	if !ok {
 		return nil, &smithy.GenericAPIError{
-			Code:    "InvalidLaunchTemplateId.NotFoundException",
+			Code:    "InvalidLaunchTemplateId.NotFound",
 			Message: fmt.Sprintf("The specified launch template, with template id %s, does not exist.", launchTemplateID),
 		}
 	}

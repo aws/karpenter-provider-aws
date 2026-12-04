@@ -1479,7 +1479,7 @@ var _ = Describe("InstanceProvider", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			mockLTProvider.launchTemplates = []*launchtemplate.LaunchTemplate{
-				{Name: "lt-zone-scoped", Zone: "test-zone-1a", InstanceTypes: instanceTypes, ImageID: "ami-test"},
+				{Name: "lt-zone-scoped", ID: "lt-zone-scoped", Version: "1", Zone: "test-zone-1a", InstanceTypes: instanceTypes, ImageID: "ami-test"},
 			}
 			awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
 				Instances: []ec2types.CreateFleetInstance{{
@@ -1513,7 +1513,7 @@ var _ = Describe("InstanceProvider", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			mockLTProvider.launchTemplates = []*launchtemplate.LaunchTemplate{
-				{Name: "lt-no-zone", Zone: "test-zone-nonexistent", InstanceTypes: instanceTypes, ImageID: "ami-test"},
+				{Name: "lt-no-zone", ID: "lt-no-zone", Version: "1", Zone: "test-zone-nonexistent", InstanceTypes: instanceTypes, ImageID: "ami-test"},
 			}
 
 			_, err = instanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
@@ -1527,7 +1527,7 @@ var _ = Describe("InstanceProvider", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			mockLTProvider.launchTemplates = []*launchtemplate.LaunchTemplate{
-				{Name: "lt-no-zone", Zone: "", InstanceTypes: instanceTypes, ImageID: "ami-test"},
+				{Name: "lt-no-zone", ID: "lt-no-zone", Version: "1", Zone: "", InstanceTypes: instanceTypes, ImageID: "ami-test"},
 			}
 			awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
 				Instances: []ec2types.CreateFleetInstance{{

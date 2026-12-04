@@ -16,12 +16,14 @@ package launchtemplate
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"net"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,13 +33,14 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/awslabs/operatorpkg/option"
-	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/mitchellh/hashstructure/v2"
 	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -52,20 +55,33 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
+)
+
+const (
+	// garbageCollectionInterval is how often the leader deletes untracked launch templates
+	garbageCollectionInterval = 10 * time.Minute
+	// garbageCollectionGracePeriod delays the first pass after election and spares templates younger than it
+	garbageCollectionGracePeriod = 5 * time.Minute
 )
 
 type DefaultProviderOpts = option.Function[defaultProviderOpts]
 
 type defaultProviderOpts struct {
 	launchModeProvider LaunchModeProvider
+	clock              clock.Clock
 }
 
 func WithLaunchModeProvider(provider LaunchModeProvider) DefaultProviderOpts {
 	return func(opts *defaultProviderOpts) {
 		opts.launchModeProvider = provider
+	}
+}
+
+func WithClock(clk clock.Clock) DefaultProviderOpts {
+	return func(opts *defaultProviderOpts) {
+		opts.clock = clk
 	}
 }
 
@@ -79,7 +95,7 @@ type DefaultProvider struct {
 	subnetProvider         subnet.Provider
 	placementGroupProvider placementgroup.Provider
 	cache                  *cache.Cache
-	cm                     *pretty.ChangeMonitor
+	clk                    clock.Clock
 	KubeDNSIP              net.IP
 	CABundle               *string
 	ClusterEndpoint        string
@@ -106,8 +122,12 @@ func NewDefaultProvider(
 	if resolvedOpts.launchModeProvider == nil {
 		resolvedOpts.launchModeProvider = defaultLaunchModeProvider{}
 	}
+	if resolvedOpts.clock == nil {
+		resolvedOpts.clock = clock.RealClock{}
+	}
 	l := &DefaultProvider{
 		LaunchModeProvider:     resolvedOpts.launchModeProvider,
+		clk:                    resolvedOpts.clock,
 		ec2api:                 ec2api,
 		eksapi:                 eksapi,
 		amiFamily:              amiFamily,
@@ -116,20 +136,26 @@ func NewDefaultProvider(
 		placementGroupProvider: placementGroupProvider,
 		cache:                  cache,
 		CABundle:               caBundle,
-		cm:                     pretty.NewChangeMonitor(),
 		KubeDNSIP:              kubeDNSIP,
 		ClusterEndpoint:        clusterEndpoint,
 		ClusterIPFamily:        lo.Ternary(kubeDNSIP != nil && kubeDNSIP.To4() == nil, corev1.IPv6Protocol, corev1.IPv4Protocol),
 	}
 	l.cache.OnEvicted(l.cachedEvictedFunc(ctx))
 	go func() {
-		// only hydrate cache once elected leader
+		// only garbage collect once elected leader
 		select {
 		case <-startAsync:
 		case <-ctx.Done():
 			return
 		}
-		l.hydrateCache(ctx)
+		for delay := garbageCollectionGracePeriod; ; delay = garbageCollectionInterval {
+			select {
+			case <-l.clk.After(delay):
+			case <-ctx.Done():
+				return
+			}
+			l.deleteUnownedLaunchTemplates(ctx)
+		}
 	}()
 	return l
 }
@@ -184,8 +210,11 @@ func (p *DefaultProvider) EnsureAll(
 		if err != nil {
 			return nil, err
 		}
+		// Karpenter never adds versions, so the latest is the one it created
 		launchTemplates = append(launchTemplates, &LaunchTemplate{
-			Name:                  *ec2LaunchTemplate.LaunchTemplateName,
+			Name:                  aws.ToString(ec2LaunchTemplate.LaunchTemplateName),
+			ID:                    aws.ToString(ec2LaunchTemplate.LaunchTemplateId),
+			Version:               strconv.FormatInt(lo.FromPtrOr(ec2LaunchTemplate.LatestVersionNumber, 1), 10),
 			InstanceTypes:         resolvedLaunchTemplate.InstanceTypes,
 			ImageID:               resolvedLaunchTemplate.AMIID,
 			CapacityReservationID: resolvedLaunchTemplate.CapacityReservationID,
@@ -195,19 +224,43 @@ func (p *DefaultProvider) EnsureAll(
 	return launchTemplates, nil
 }
 
-// InvalidateCache deletes a launch template from cache if it exists
+// InvalidateCache drops the template from the cache without deleting it, since other launches may still use it
 func (p *DefaultProvider) InvalidateCache(ctx context.Context, ltName string, ltID string) {
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("launch-template-name", ltName, "launch-template-id", ltID))
 	p.Lock()
 	defer p.Unlock()
-	defer p.cache.OnEvicted(p.cachedEvictedFunc(ctx))
-	p.cache.OnEvicted(nil)
-	log.FromContext(ctx).V(1).Info("invalidating launch template in the cache because it no longer exists")
-	p.cache.Delete(ltName)
+	for key, id := range p.cachedLaunchTemplateIDs() {
+		if id == ltID {
+			log.FromContext(ctx).V(1).Info("invalidating launch template in the cache after a launch reported a template missing")
+			// Swap in a marker so the eviction callback doesn't delete the template
+			p.cache.Set(key, invalidated{}, cache.DefaultExpiration)
+			p.cache.Delete(key)
+		}
+	}
 }
 
+// invalidated marks a cache entry whose template eviction must not delete
+type invalidated struct{}
+
+// cachedLaunchTemplateIDs maps each cache key to its template ID. Callers must hold the lock.
+func (p *DefaultProvider) cachedLaunchTemplateIDs() map[string]string {
+	ids := map[string]string{}
+	for key, item := range p.cache.Items() {
+		if lt, ok := item.Object.(ec2types.LaunchTemplate); ok {
+			ids[key] = aws.ToString(lt.LaunchTemplateId)
+		}
+	}
+	return ids
+}
+
+// LaunchTemplateName returns the cache key for the options, which also prefixes the template's EC2 name
 func LaunchTemplateName(options *amifamily.LaunchTemplate) string {
 	return fmt.Sprintf("%s/%d", v1.LaunchTemplateNamePrefix, lo.Must(hashstructure.Hash(options, hashstructure.FormatV2, &hashstructure.HashOptions{SlicesAsSets: true})))
+}
+
+// uniqueLaunchTemplateName adds a random suffix so no one can claim the name first
+func uniqueLaunchTemplateName(options *amifamily.LaunchTemplate) string {
+	return fmt.Sprintf("%s-%s", LaunchTemplateName(options), strings.ToLower(rand.Text()))
 }
 
 func (p *DefaultProvider) CreateAMIOptions(ctx context.Context, nodeClass *v1.EC2NodeClass, labels, tags map[string]string) (*amifamily.Options, error) {
@@ -241,33 +294,21 @@ func (p *DefaultProvider) CreateAMIOptions(ctx context.Context, nodeClass *v1.EC
 	}, nil
 }
 
+// ensureLaunchTemplate returns a template this controller created, never an existing one. Callers must hold the lock.
 func (p *DefaultProvider) ensureLaunchTemplate(ctx context.Context, options *amifamily.LaunchTemplate) (ec2types.LaunchTemplate, error) {
-	name := LaunchTemplateName(options)
-	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("launch-template-name", name))
-	// Read from cache
-	if launchTemplate, ok := p.cache.Get(name); ok {
-		p.cache.SetDefault(name, launchTemplate)
+	key := LaunchTemplateName(options)
+	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("launch-template-key", key))
+	// Replace fails if the entry expired after Get, so a template mid-eviction isn't returned
+	if launchTemplate, ok := p.cache.Get(key); ok && p.cache.Replace(key, launchTemplate, cache.DefaultExpiration) == nil {
 		return launchTemplate.(ec2types.LaunchTemplate), nil
 	}
+	// Evict an expired, unswept entry so its template is deleted, not overwritten
+	p.cache.Delete(key)
 	launchTemplate, err := p.createLaunchTemplate(ctx, options)
-	if awserrors.IsAlreadyExists(err) {
-		output, err := p.ec2api.DescribeLaunchTemplates(ctx, &ec2.DescribeLaunchTemplatesInput{
-			LaunchTemplateNames: []string{name},
-		})
-		if err != nil {
-			return ec2types.LaunchTemplate{}, fmt.Errorf("describing launch templates, %w", err)
-		}
-		if len(output.LaunchTemplates) != 1 {
-			return ec2types.LaunchTemplate{}, serrors.Wrap(fmt.Errorf("expected to find one launch template"), "launch-template-count", len(output.LaunchTemplates))
-		}
-		if p.cm.HasChanged("launchtemplate-"+name, name) {
-			log.FromContext(ctx).V(1).Info("discovered launch template")
-		}
-		launchTemplate = output.LaunchTemplates[0]
-	} else if err != nil {
+	if err != nil {
 		return ec2types.LaunchTemplate{}, fmt.Errorf("creating launch template, %w", err)
 	}
-	p.cache.SetDefault(name, launchTemplate)
+	p.cache.SetDefault(key, launchTemplate)
 	return launchTemplate, nil
 }
 
@@ -289,7 +330,10 @@ func (p *DefaultProvider) createLaunchTemplate(ctx context.Context, options *ami
 	if err != nil {
 		return ec2types.LaunchTemplate{}, err
 	}
-	log.FromContext(ctx).WithValues("id", aws.ToString(output.LaunchTemplate.LaunchTemplateId)).V(1).Info("created launch template")
+	log.FromContext(ctx).WithValues(
+		"id", aws.ToString(output.LaunchTemplate.LaunchTemplateId),
+		"name", aws.ToString(output.LaunchTemplate.LaunchTemplateName),
+	).V(1).Info("created launch template")
 	return lo.FromPtr(output.LaunchTemplate), nil
 }
 
@@ -438,12 +482,45 @@ func cpuOptions(cpuOptions *v1.CPUOptions) *ec2types.LaunchTemplateCpuOptionsReq
 	}
 }
 
-// hydrateCache queries for existing Launch Templates created by Karpenter for the current cluster and adds to the LT cache.
-// Any error during hydration will result in a panic
-func (p *DefaultProvider) hydrateCache(ctx context.Context) {
+// deleteUnownedLaunchTemplates deletes this cluster's untracked Karpenter templates older than the grace period
+func (p *DefaultProvider) deleteUnownedLaunchTemplates(ctx context.Context) {
 	clusterName := options.FromContext(ctx).ClusterName
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("tag-key", v1.EKSClusterNameTagKey, "tag-value", clusterName))
 
+	createdBefore := p.clk.Now().Add(-garbageCollectionGracePeriod)
+	listed, err := p.listLaunchTemplates(ctx, clusterName)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed listing launch templates for garbage collection")
+		return
+	}
+	launchTemplates := lo.Filter(listed, func(lt ec2types.LaunchTemplate, _ int) bool {
+		tags := lo.SliceToMap(lt.Tags, func(t ec2types.Tag) (string, string) { return aws.ToString(t.Key), aws.ToString(t.Value) })
+		_, hasNodePool := tags[v1.NodePoolTagKey]
+		return strings.HasPrefix(aws.ToString(lt.LaunchTemplateName), v1.LaunchTemplateNamePrefix+"/") &&
+			tags[fmt.Sprintf("kubernetes.io/cluster/%s", clusterName)] == "owned" && hasNodePool &&
+			lt.CreateTime != nil && lt.CreateTime.Before(createdBefore)
+	})
+	// Snapshot after listing, so every listed template this controller created is in it
+	p.Lock()
+	cached := sets.New(lo.Values(p.cachedLaunchTemplateIDs())...)
+	p.Unlock()
+
+	deleted := 0
+	for _, lt := range launchTemplates {
+		if ctx.Err() != nil {
+			return
+		}
+		if !cached.Has(aws.ToString(lt.LaunchTemplateId)) && p.deleteLaunchTemplate(ctx, lt) {
+			deleted++
+		}
+	}
+	if deleted > 0 {
+		log.FromContext(ctx).WithValues("count", deleted).V(1).Info("garbage collected launch templates")
+	}
+}
+
+// listLaunchTemplates returns every launch template tagged for the cluster
+func (p *DefaultProvider) listLaunchTemplates(ctx context.Context, clusterName string) ([]ec2types.LaunchTemplate, error) {
 	paginator := ec2.NewDescribeLaunchTemplatesPaginator(p.ec2api, &ec2.DescribeLaunchTemplatesInput{
 		Filters: []ec2types.Filter{
 			{
@@ -454,39 +531,37 @@ func (p *DefaultProvider) hydrateCache(ctx context.Context) {
 		// MaxResults for DescribeLaunchTemplates is capped at 200
 		MaxResults: lo.ToPtr[int32](200),
 	})
-
+	var launchTemplates []ec2types.LaunchTemplate
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			log.FromContext(ctx).Error(err, "unable to hydrate the AWS launch template cache")
-			return
+			return nil, err
 		}
-
-		for _, lt := range page.LaunchTemplates {
-			p.cache.SetDefault(*lt.LaunchTemplateName, lt)
-		}
+		launchTemplates = append(launchTemplates, page.LaunchTemplates...)
 	}
-
-	log.FromContext(ctx).WithValues("count", p.cache.ItemCount()).V(1).Info("hydrated launch template cache")
+	return launchTemplates, nil
 }
 
+// cachedEvictedFunc deletes each evicted template. It doesn't lock, since the cache also evicts under the lock.
 func (p *DefaultProvider) cachedEvictedFunc(ctx context.Context) func(string, any) {
-	return func(key string, lt any) {
-		p.Lock()
-		defer p.Unlock()
-		if _, expiration, _ := p.cache.GetWithExpiration(key); expiration.After(time.Now()) {
-			return
+	return func(_ string, v any) {
+		if lt, ok := v.(ec2types.LaunchTemplate); ok {
+			p.deleteLaunchTemplate(ctx, lt)
 		}
-		launchTemplate := lt.(ec2types.LaunchTemplate)
-		if _, err := p.ec2api.DeleteLaunchTemplate(ctx, &ec2.DeleteLaunchTemplateInput{LaunchTemplateId: launchTemplate.LaunchTemplateId}); awserrors.IgnoreNotFound(err) != nil {
-			log.FromContext(ctx).WithValues("launch-template", launchTemplate.LaunchTemplateName).Error(err, "failed to delete launch template")
-			return
-		}
-		log.FromContext(ctx).WithValues(
-			"id", aws.ToString(launchTemplate.LaunchTemplateId),
-			"name", aws.ToString(launchTemplate.LaunchTemplateName),
-		).V(1).Info("deleted launch template")
 	}
+}
+
+// deleteLaunchTemplate deletes the template by ID and reports whether it did
+func (p *DefaultProvider) deleteLaunchTemplate(ctx context.Context, lt ec2types.LaunchTemplate) bool {
+	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("id", aws.ToString(lt.LaunchTemplateId), "name", aws.ToString(lt.LaunchTemplateName)))
+	if _, err := p.ec2api.DeleteLaunchTemplate(ctx, &ec2.DeleteLaunchTemplateInput{LaunchTemplateId: lt.LaunchTemplateId}); err != nil {
+		if !awserrors.IsNotFound(err) {
+			log.FromContext(ctx).Error(err, "failed to delete launch template")
+		}
+		return false
+	}
+	log.FromContext(ctx).V(1).Info("deleted launch template")
+	return true
 }
 
 func (p *DefaultProvider) DeleteAll(ctx context.Context, nodeClass *v1.EC2NodeClass) error {
@@ -522,7 +597,8 @@ func (p *DefaultProvider) DeleteAll(ctx context.Context, nodeClass *v1.EC2NodeCl
 	var deleteErr error
 	for _, name := range ltNames {
 		_, err := p.ec2api.DeleteLaunchTemplate(ctx, &ec2.DeleteLaunchTemplateInput{LaunchTemplateName: name})
-		deleteErr = multierr.Append(deleteErr, err)
+		// Eviction or garbage collection may have deleted it already
+		deleteErr = multierr.Append(deleteErr, awserrors.IgnoreNotFound(err))
 	}
 	if len(ltNames) > 0 {
 		log.FromContext(ctx).WithValues("launchTemplates", utils.PrettySlice(lo.FromSlicePtr(ltNames), 5)).V(1).Info("deleted launch templates")
