@@ -418,7 +418,7 @@ type BlockDevice struct {
 	// a volume from a snapshot, you can't specify an encryption value.
 	// +optional
 	Encrypted *bool `json:"encrypted,omitempty"`
-	// IOPS is the number of I/O operations per second (IOPS). For gp3, io1, and io2 volumes,
+	// IOPS is the number of I/O operations per second (IOPS). For gp3, gp3a, io1, io2, and io2a volumes,
 	// this represents the number of IOPS that are provisioned for the volume. For
 	// gp2 volumes, this represents the baseline performance of the volume and the
 	// rate at which the volume accumulates I/O credits for bursting.
@@ -427,15 +427,19 @@ type BlockDevice struct {
 	//
 	//    * gp3: 3,000-80,000 IOPS
 	//
+	//    * gp3a: 1,000-80,000 IOPS
+	//
 	//    * io1: 100-64,000 IOPS
 	//
 	//    * io2: 100-256,000 IOPS
 	//
-	// For io1 volumes, we guarantee 64,000 IOPS and for io2 volumes 256,000 IOPS only
+	//    * io2a: 100-256,000 IOPS
+	//
+	// For io1 volumes, we guarantee 64,000 IOPS and for io2 and io2a volumes 256,000 IOPS only
 	// for Instances built on the Nitro System (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-types.html#ec2-nitro-instances).
 	// Other instance families guarantee performance up to 32,000 IOPS.
 	//
-	// This parameter is supported for io1, io2, and gp3 volumes only. This parameter
+	// This parameter is supported for io1, io2, io2a, gp3, and gp3a volumes only. This parameter
 	// is not supported for gp2, st1, sc1, or standard volumes.
 	// +optional
 	IOPS *int64 `json:"iops,omitempty"`
@@ -445,7 +449,7 @@ type BlockDevice struct {
 	// SnapshotID is the ID of an EBS snapshot
 	// +optional
 	SnapshotID *string `json:"snapshotID,omitempty"`
-	// Throughput to provision for a gp3 volume, with a maximum of 2,000 MiB/s.
+	// Throughput to provision for a gp3 or gp3a volume, with a maximum of 2,000 MiB/s.
 	// Valid Range: Minimum value of 125. Maximum value of 2000.
 	// +optional
 	Throughput *int64 `json:"throughput,omitempty"`
@@ -469,9 +473,13 @@ type BlockDevice struct {
 	//
 	//    * gp3: 1-65,536
 	//
+	//    * gp3a: 1-65,536
+	//
 	//    * io1: 4-16,384
 	//
 	//    * io2: 4-65,536
+	//
+	//    * io2a: 4-65,536
 	//
 	//    * st1 and sc1: 125-16,384
 	//
@@ -485,7 +493,7 @@ type BlockDevice struct {
 	// VolumeType of the block device.
 	// For more information, see Amazon EBS volume types (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/EBSVolumeTypes.html)
 	// in the Amazon Elastic Compute Cloud User Guide.
-	// +kubebuilder:validation:Enum:={standard,io1,io2,gp2,sc1,st1,gp3}
+	// +kubebuilder:validation:Enum:={standard,io1,io2,io2a,gp2,sc1,st1,gp3,gp3a}
 	// +optional
 	VolumeType *string `json:"volumeType,omitempty"`
 }

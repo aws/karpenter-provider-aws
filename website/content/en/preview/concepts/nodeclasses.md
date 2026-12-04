@@ -1241,6 +1241,8 @@ spec:
         volumeInitializationRate: 100
 ```
 
+`volumeType` accepts `standard`, `gp2`, `gp3`, `gp3a`, `io1`, `io2`, `io2a`, `st1` and `sc1`. `gp3a` and `io2a` are [EBS Adaptive Volumes](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#ebs-adaptive-volumes), billed for the data stored rather than the provisioned size. `gp3a` performance is billed separately from storage, with no included baseline, so set `iops` (1,000 to 80,000) and `throughput` (125 to 2,000 MiB/s) to what the workload needs. `io2a` requires `iops`. Adaptive Volumes are not available in every region, and EBS recommends `gp3` for volumes under 250 GiB such as root volumes.
+
 The following blockDeviceMapping defaults are used for each `AMIFamily` if no `blockDeviceMapping` overrides are specified in the `EC2NodeClass`
 
 ### AL2
