@@ -58,6 +58,9 @@ const (
 	ConditionReasonDryRunDisabled                 = "DryRunDisabled"
 )
 
+// launchTemplateNotFoundRequeueAfter spaces out retries, since each creates a launch template
+const launchTemplateNotFoundRequeueAfter = 30 * time.Second
+
 var ValidationConditionMessages = map[string]string{
 	ConditionReasonCreateFleetAuthFailed:          "Controller isn't authorized to call ec2:CreateFleet",
 	ConditionReasonCreateLaunchTemplateAuthFailed: "Controller isn't authorized to call ec2:CreateLaunchTemplate",
@@ -276,6 +279,11 @@ func (v *Validation) validateRunInstancesAuthorization(
 	if _, err = v.ec2api.RunInstances(ctx, runInstancesInput, func(o *ec2.Options) {
 		o.Retryer = aws.NopRetryer{}
 	}); awserrors.IgnoreDryRunError(err) != nil {
+		if awserrors.IsLaunchTemplateNotFound(err) {
+			// Unlike a CreateFleet dry run, this one checks the template exists; drop it so the requeue creates another
+			v.launchTemplateProvider.InvalidateCache(ctx, launchTemplate.Name, launchTemplate.ID)
+			return reconcile.Result{RequeueAfter: launchTemplateNotFoundRequeueAfter}, nil
+		}
 		// If we get InstanceProfile NotFound, but we have a resolved instance profile in the status,
 		// this means there is most likely an eventual consistency issue and we just need to requeue
 		if awserrors.IsInstanceProfileNotFound(err) || awserrors.IsRateLimitedError(err) || awserrors.IsServerError(err) {
@@ -343,8 +351,8 @@ func getRunInstancesInput(
 		MaxCount: lo.ToPtr[int32](1),
 		MinCount: lo.ToPtr[int32](1),
 		LaunchTemplate: &ec2types.LaunchTemplateSpecification{
-			LaunchTemplateName: lo.ToPtr(launchTemplate.Name),
-			Version:            lo.ToPtr("$Latest"),
+			LaunchTemplateId: lo.ToPtr(launchTemplate.ID),
+			Version:          lo.ToPtr(launchTemplate.Version),
 		},
 		InstanceType: ec2types.InstanceType(launchTemplate.InstanceTypes[0].Name),
 		NetworkInterfaces: []ec2types.InstanceNetworkInterfaceSpecification{
@@ -388,8 +396,8 @@ func getFleetLaunchTemplateConfig(
 	return []ec2types.FleetLaunchTemplateConfigRequest{
 		{
 			LaunchTemplateSpecification: &ec2types.FleetLaunchTemplateSpecificationRequest{
-				LaunchTemplateName: lo.ToPtr(launchTemplate.Name),
-				Version:            lo.ToPtr("$Latest"),
+				LaunchTemplateId: lo.ToPtr(launchTemplate.ID),
+				Version:          lo.ToPtr(launchTemplate.Version),
 			},
 			Overrides: overrides,
 		},
