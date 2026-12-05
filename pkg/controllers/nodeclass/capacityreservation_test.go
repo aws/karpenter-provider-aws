@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 
@@ -56,6 +57,7 @@ var _ = Describe("NodeClass Capacity Reservation Reconciler", func() {
 					InstanceMatchCriteria:  ec2types.InstanceMatchCriteriaTargeted,
 					CapacityReservationId:  lo.ToPtr("cr-m5.large-1a-1"),
 					AvailableInstanceCount: lo.ToPtr[int32](10),
+					TotalInstanceCount:     lo.ToPtr[int32](12),
 					State:                  ec2types.CapacityReservationStateActive,
 					ReservationType:        ec2types.CapacityReservationTypeDefault,
 					Interruptible:          lo.ToPtr(false),
@@ -396,5 +398,42 @@ var _ = Describe("NodeClass Capacity Reservation Reconciler", func() {
 		Expect(cr.ID).To(Equal("cr-i-m5.large-1a-1"))
 		Expect(cr.Interruptible).To(Equal(true))
 		Expect(cr.State).To(Equal(v1.CapacityReservationStateActive))
+	})
+	Context("Metrics", func() {
+		BeforeEach(func() {
+			nodeClass.Spec.CapacityReservationSelectorTerms = append(nodeClass.Spec.CapacityReservationSelectorTerms, v1.CapacityReservationSelectorTerm{
+				ID: "cr-m5.large-1a-1",
+			})
+		})
+		It("should record capacity reservation instance counts, keyed by nodeclass", func() {
+			ExpectApplied(ctx, env.Client, nodeClass)
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+
+			labels := map[string]string{
+				"nodeclass":               nodeClass.Name,
+				"capacity_reservation_id": "cr-m5.large-1a-1",
+				"instance_type":           "m5.large",
+				"zone":                    "test-zone-1a",
+			}
+			metric, ok := FindMetricWithLabelValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", labels)
+			Expect(ok).To(BeTrue())
+			Expect(metric.GetGauge().GetValue()).To(BeNumerically("==", 10))
+			metric, ok = FindMetricWithLabelValues("karpenter_ec2nodeclasses_capacity_reservation_total_instances", labels)
+			Expect(ok).To(BeTrue())
+			Expect(metric.GetGauge().GetValue()).To(BeNumerically("==", 12))
+		})
+		It("should delete the capacity reservation gauges when the nodeclass is deleted", func() {
+			controllerutil.AddFinalizer(nodeClass, v1.TerminationFinalizer)
+			ExpectApplied(ctx, env.Client, nodeClass)
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+			_, ok := FindMetricWithLabelValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", map[string]string{"nodeclass": nodeClass.Name})
+			Expect(ok).To(BeTrue())
+
+			Expect(env.Client.Delete(ctx, nodeClass)).To(Succeed())
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+			ExpectNotFound(ctx, env.Client, nodeClass)
+			_, ok = FindMetricWithLabelValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", map[string]string{"nodeclass": nodeClass.Name})
+			Expect(ok).To(BeFalse())
+		})
 	})
 })
