@@ -4088,40 +4088,43 @@ var _ = Describe("InstanceTypeProvider", func() {
 
 			_, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
 			Expect(err).To(MatchError(ContainSubstring("resolving blockDeviceMappings")))
+			Expect(awsEnv.InstanceTypesProvider.ValidateBlockDeviceMappingExpressions(ctx, nodeClass)).To(MatchError(ContainSubstring("below 1 GiB")))
 		})
-		It("should fail resolution when the volumeSize CEL expression exceeds the volume type's limit", func() {
-			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
-				FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
-			}))
-			// 16384 GiB is the gp2 cap. vcpus * 100 only exceeds it on the largest instance types (e.g. p5.48xlarge's 192 vCPUs),
-			// and stays under the 59000 GiB expression cap on every type, so the volume type's limit is what's hit regardless of
-			// the order instance types are validated in.
-			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
-				DeviceName: lo.ToPtr("/dev/xvda"),
-				EBS:        &v1.BlockDevice{VolumeSize: lo.ToPtr("vcpus * 100"), VolumeType: lo.ToPtr("gp2")},
-			}}
-			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
-			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
+		DescribeTable("should exclude only instance types with out-of-range volumeSize CEL results",
+			func(expression string, volumeType *string) {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+					FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+				}))
+				nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
+					DeviceName: lo.ToPtr("/dev/xvda"),
+					EBS:        &v1.BlockDevice{VolumeSize: lo.ToPtr(expression), VolumeType: volumeType},
+				}}
 
-			err := awsEnv.InstanceTypesProvider.ValidateBlockDeviceMappingExpressions(ctx, nodeClass)
-			Expect(err).To(MatchError(ContainSubstring("outside the 1-16384 GiB range supported by gp2 volumes")))
-		})
-		It("should validate the volumeSize CEL expression against gp2's limit when volumeType is unset", func() {
-			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
-				FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
-			}))
-			// With no volumeType, EC2 picks the type and creates devices not in the AMI as gp2, so a size within gp3's
-			// range but above gp2's 16384 GiB cap must be rejected rather than failing at launch.
-			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
-				DeviceName: lo.ToPtr("/dev/xvdb"),
-				EBS:        &v1.BlockDevice{VolumeSize: lo.ToPtr("vcpus * 100")},
-			}}
-			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
-			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
+				// The fake regional catalog includes both m5.large (2 vCPUs) and p5.48xlarge (192 vCPUs).
+				// A NodePool selecting only m5.large must not be blocked by p5.48xlarge's invalid result.
+				nodePool.Spec.Template.Spec.Requirements = append(nodePool.Spec.Template.Spec.Requirements,
+					karpv1.NodeSelectorRequirementWithMinValues{
+						Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"m5.large"},
+					},
+				)
+				ExpectApplied(ctx, env.Client, nodeClass, nodePool)
+				instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+				Expect(err).ToNot(HaveOccurred())
+				it, ok := lo.Find(instanceTypes, func(it *corecloudprovider.InstanceType) bool { return it.Name == "m5.large" })
+				Expect(ok).To(BeTrue())
+				Expect(it.Capacity.StorageEphemeral().Cmp(resource.MustParse("200Gi"))).To(BeZero())
+				Expect(lo.ContainsBy(instanceTypes, func(it *corecloudprovider.InstanceType) bool { return it.Name == "p5.48xlarge" })).To(BeFalse())
+				Expect(awsEnv.InstanceTypesProvider.ValidateBlockDeviceMappingExpressions(ctx, nodeClass)).To(Succeed())
 
-			err := awsEnv.InstanceTypesProvider.ValidateBlockDeviceMappingExpressions(ctx, nodeClass)
-			Expect(err).To(MatchError(ContainSubstring("outside the 1-16384 GiB range supported by gp2 volumes")))
-		})
+				// Explicit lookup must still fail instead of accepting an invalid volume configuration.
+				_, err = awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, ec2types.InstanceTypeP548xlarge)
+				Expect(err).To(MatchError(ContainSubstring("resolving blockDeviceMappings")))
+			},
+			Entry("above the explicitly configured volume type's limit", "vcpus * 100", lo.ToPtr("gp2")),
+			Entry("above the default volume type's limit", "vcpus * 100", nil),
+			Entry("above the expression cap", "vcpus == 192 ? 59001 : 200", lo.ToPtr("gp3")),
+			Entry("below the expression minimum", "vcpus == 192 ? 0 : 200", lo.ToPtr("gp3")),
+		)
 		It("should fall back to the default ephemeral-storage when a volumeSize CEL expression is set but the gate is disabled", func() {
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
 				FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(false)},
