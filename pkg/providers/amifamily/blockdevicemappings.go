@@ -94,8 +94,8 @@ var volumeSizeLimitsGiB = map[string]struct{ min, max int64 }{
 // is accepted at launch whichever applies.
 const defaultVolumeType = "gp2"
 
-// validateVolumeSizeForType rejects a resolved volume size that falls outside the limits of its volume type, so an
-// expression that only exceeds them on the largest instance types fails validation rather than at launch.
+// validateVolumeSizeForType rejects a resolved size outside the limits of its volume type.
+// The scheduler can then exclude that instance type before launch.
 func validateVolumeSizeForType(volumeType *string, size resource.Quantity) error {
 	vt := lo.FromPtr(volumeType)
 	if vt == "" {
@@ -107,7 +107,7 @@ func validateVolumeSizeForType(volumeType *string, size resource.Quantity) error
 	}
 	gib := size.Value() / (1 << 30)
 	if gib < limits.min || gib > limits.max {
-		return fmt.Errorf("volume size of %d GiB is outside the %d-%d GiB range supported by %s volumes", gib, limits.min, limits.max, vt)
+		return fmt.Errorf("volume size of %d GiB is outside the %d-%d GiB range supported by %s volumes: %w", gib, limits.min, limits.max, vt, kubeletcel.ErrVolumeSizeOutOfRange)
 	}
 	return nil
 }

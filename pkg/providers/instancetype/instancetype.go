@@ -88,8 +88,8 @@ type Provider interface {
 	// type and returns an error describing the first per-instance-type evaluation failure. A compile-only check
 	// cannot catch these because the instance-type variables aren't known until an instance type is in hand.
 	ValidateKubeletExpressions(context.Context, NodeClass) error
-	// ValidateBlockDeviceMappingExpressions evaluates the NodeClass' CEL volumeSize values against every known
-	// instance type, returning the first evaluation failure.
+	// ValidateBlockDeviceMappingExpressions reports evaluation failures and requires at least one known
+	// instance type to have in-range CEL volumeSize results.
 	ValidateBlockDeviceMappingExpressions(context.Context, NodeClass) error
 }
 
@@ -226,12 +226,20 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 	if err != nil {
 		return nil, err
 	}
-	// Return resolution failure (e.g. a kubelet CEL expression that can't be evaluated for this instance type),
-	// but skip the instance types the resolver excluded - those are a deliberate choice not to offer an
-	// instance type, not a failure to resolve one.
+	// An out-of-range volumeSize makes only that instance type unusable. Keep other resolution
+	// errors fatal; they are not evidence that excluding the instance type is safe.
 	instanceTypes := make([]*cloudprovider.InstanceType, 0, len(p.instanceTypesInfo))
+	var volumeSizeErr error
+	var excluded int
 	for name := range p.instanceTypesInfo {
 		it, err := p.get(ctx, nodeClass, name, parsedKubelet)
+		if errors.Is(err, kubeletcel.ErrVolumeSizeOutOfRange) {
+			if volumeSizeErr == nil {
+				volumeSizeErr = err
+			}
+			excluded++
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -240,6 +248,12 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 			continue
 		}
 		instanceTypes = append(instanceTypes, it)
+	}
+	if len(instanceTypes) == 0 && volumeSizeErr != nil {
+		return nil, volumeSizeErr
+	}
+	if excluded > 0 {
+		log.FromContext(ctx).V(1).Info("excluded instance types with out-of-range volumeSize results", "count", excluded, "example", volumeSizeErr.Error())
 	}
 	return instanceTypes, nil
 }
@@ -385,8 +399,8 @@ func (p *DefaultProvider) ValidateKubeletExpressions(ctx context.Context, nodeCl
 }
 
 // ValidateBlockDeviceMappingExpressions evaluates the NodeClass' volumeSize CEL expressions against every known
-// instance type. It returns the first evaluation failure so the caller can surface it on the NodeClass status,
-// catching what a compile-only check can't: a result below 1 GiB, or an error that only some instance types hit.
+// instance type. Out-of-range results can exclude individual types without invalidating the NodeClass, but
+// at least one type must have usable results. Other evaluation errors still invalidate the NodeClass.
 func (p *DefaultProvider) ValidateBlockDeviceMappingExpressions(ctx context.Context, nodeClass NodeClass) error {
 	// Without expressions there is nothing to evaluate. The same applies when expressions are gated off -- the
 	// validation controller has already rejected the NodeClass by this point.
@@ -409,6 +423,8 @@ func (p *DefaultProvider) ValidateBlockDeviceMappingExpressions(ctx context.Cont
 			podsPerCore, maxPods = parsed.PodsPerCore, parsed.MaxPods
 		}
 	}
+	var volumeSizeErr error
+	var hasInRangeResult bool
 	for _, info := range p.instanceTypesInfo {
 		// Resolve through the same call Resolve makes, so max_pods holds exactly what it would at resolution time.
 		resolvedMaxPods, err := resolveMaxPods(ctx, p.celEnv, info, maxPods, amiFamily, podsPerCore, nodeClass.NetworkInterfaces())
@@ -418,8 +434,18 @@ func (p *DefaultProvider) ValidateBlockDeviceMappingExpressions(ctx context.Cont
 		if _, err := amifamily.ResolveBlockDeviceMappings(ctx, p.celEnv, nodeClass.BlockDeviceMappings(), func() (kubeletcel.InstanceTypeVars, error) {
 			return buildCELVars(ctx, info, amiFamily, resolvedMaxPods, podsPerCore, nodeClass.NetworkInterfaces()), nil
 		}); err != nil {
-			return serrors.Wrap(err, "instance-type", info.InstanceType)
+			if !errors.Is(err, kubeletcel.ErrVolumeSizeOutOfRange) {
+				return serrors.Wrap(err, "instance-type", info.InstanceType)
+			}
+			if volumeSizeErr == nil {
+				volumeSizeErr = serrors.Wrap(err, "instance-type", info.InstanceType)
+			}
+			continue
 		}
+		hasInRangeResult = true
+	}
+	if !hasInRangeResult {
+		return volumeSizeErr
 	}
 	return nil
 }

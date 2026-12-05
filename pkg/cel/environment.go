@@ -16,6 +16,7 @@ package cel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -286,6 +287,9 @@ func (c *CELEnvironment) ValidateExpression(expression string) error {
 // of the static volumeSize pattern on BlockDevice (59000Gi).
 const MaxVolumeSizeGiB = 59000
 
+// ErrVolumeSizeOutOfRange marks a successfully evaluated expression whose result cannot be used as an EBS volume size.
+var ErrVolumeSizeOutOfRange = errors.New("volume size out of range")
+
 // ResolveVolumeSize evaluates a volumeSize CEL expression against the given instance type variables, returning the
 // volume size in whole GiB. The expression's number is GiB, the unit EBS volume sizes are expressed in, so
 // "vcpus * 10" on a 16 vCPU instance is 160Gi. Results below 1 are rejected since EBS can't create an empty
@@ -298,7 +302,7 @@ func (c *CELEnvironment) ResolveVolumeSize(expression string, vars InstanceTypeV
 	}
 	if result < 1 {
 		return resource.Quantity{}, serrors.Wrap(
-			fmt.Errorf("volume size expression evaluated to a value below 1 GiB"),
+			fmt.Errorf("volume size expression evaluated to a value below 1 GiB: %w", ErrVolumeSizeOutOfRange),
 			"expression", expression,
 			"instance-type", vars.InstanceType,
 			"result", result,
@@ -306,7 +310,7 @@ func (c *CELEnvironment) ResolveVolumeSize(expression string, vars InstanceTypeV
 	}
 	if result > MaxVolumeSizeGiB {
 		return resource.Quantity{}, serrors.Wrap(
-			fmt.Errorf("volume size expression evaluated to a value above %d GiB", MaxVolumeSizeGiB),
+			fmt.Errorf("volume size expression evaluated to a value above %d GiB: %w", MaxVolumeSizeGiB, ErrVolumeSizeOutOfRange),
 			"expression", expression,
 			"instance-type", vars.InstanceType,
 			"result", result,
