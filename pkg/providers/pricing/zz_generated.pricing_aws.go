@@ -16,7 +16,7 @@ limitations under the License.
 
 package pricing
 
-// generated at 2026-11-30T13:20:00Z for us-east-1
+// generated at 2026-12-07T13:22:02Z for us-east-1
 
 import ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 
@@ -245,6 +245,14 @@ var InitialOnDemandPricesAWS = map[string]map[ec2types.InstanceType]float64{
 		"i8ge.12xlarge": 5.695200, "i8ge.18xlarge": 8.542800, "i8ge.24xlarge": 11.390400, "i8ge.2xlarge": 0.949200,
 		"i8ge.3xlarge": 1.423800, "i8ge.48xlarge": 22.780800, "i8ge.6xlarge": 2.847600, "i8ge.large": 0.237300,
 		"i8ge.metal-24xl": 12.131300, "i8ge.metal-48xl": 24.262600, "i8ge.xlarge": 0.474600,
+		// i9g family
+		"i9g.12xlarge": 4.941600, "i9g.16xlarge": 6.588800, "i9g.24xlarge": 9.883200, "i9g.2xlarge": 0.823600,
+		"i9g.48xlarge": 19.766400, "i9g.4xlarge": 1.647200, "i9g.8xlarge": 3.294400, "i9g.large": 0.205900,
+		"i9g.metal-48xl": 21.088530, "i9g.xlarge": 0.411800,
+		// i9ge family
+		"i9ge.12xlarge": 6.549600, "i9ge.18xlarge": 9.824400, "i9ge.24xlarge": 13.099200, "i9ge.2xlarge": 1.091600,
+		"i9ge.3xlarge": 1.637400, "i9ge.48xlarge": 26.198400, "i9ge.6xlarge": 3.274800, "i9ge.large": 0.272900,
+		"i9ge.metal-48xl": 28.124720, "i9ge.xlarge": 0.545800,
 		// im4gn family
 		"im4gn.16xlarge": 5.820670, "im4gn.2xlarge": 0.727580, "im4gn.4xlarge": 1.455170, "im4gn.8xlarge": 2.910340,
 		"im4gn.large": 0.181900, "im4gn.xlarge": 0.363790,
@@ -648,6 +656,14 @@ var InitialOnDemandPricesAWS = map[string]map[ec2types.InstanceType]float64{
 		"x8i.32xlarge": 14.005120, "x8i.48xlarge": 21.007680, "x8i.4xlarge": 1.750640, "x8i.64xlarge": 28.010240,
 		"x8i.8xlarge": 3.501280, "x8i.96xlarge": 48.744380, "x8i.large": 0.218830, "x8i.metal-48xl": 23.108450,
 		"x8i.metal-96xl": 48.744380, "x8i.xlarge": 0.437660,
+		// x9g family
+		"x9g.12xlarge": 5.861760, "x9g.24xlarge": 11.723520, "x9g.2xlarge": 0.976960, "x9g.48xlarge": 23.447040,
+		"x9g.4xlarge": 1.953920, "x9g.large": 0.244240, "x9g.medium": 0.122120, "x9g.metal-48xl": 25.791740,
+		"x9g.xlarge": 0.488480,
+		// x9gd family
+		"x9gd.12xlarge": 6.741120, "x9gd.24xlarge": 13.482240, "x9gd.2xlarge": 1.123520, "x9gd.48xlarge": 26.964480,
+		"x9gd.4xlarge": 2.247040, "x9gd.large": 0.280880, "x9gd.medium": 0.140440, "x9gd.metal-48xl": 29.660930,
+		"x9gd.xlarge": 0.561760,
 		// z1d family
 		"z1d.12xlarge": 4.464000, "z1d.2xlarge": 0.744000, "z1d.3xlarge": 1.116000, "z1d.6xlarge": 2.232000,
 		"z1d.large": 0.186000, "z1d.metal": 4.464000, "z1d.xlarge": 0.372000,
