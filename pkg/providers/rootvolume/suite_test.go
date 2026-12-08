@@ -19,23 +19,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
 	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
-	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	coretest "sigs.k8s.io/karpenter/pkg/test"
 
 	"github.com/aws/karpenter-provider-aws/pkg/apis"
-	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
-	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
-	"github.com/aws/karpenter-provider-aws/pkg/providers/instance"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
@@ -95,149 +90,11 @@ func storeInstanceTask(instanceID, id, imageID string, state ec2types.ReplaceRoo
 	})
 }
 
-// rebootingNodeClaim creates a NodeClaim for the instance with a Rebooting condition.
-func rebootingNodeClaim(instanceID string) {
-	nodeClaim := coretest.NodeClaim(karpv1.NodeClaim{Status: karpv1.NodeClaimStatus{ProviderID: fmt.Sprintf("aws:///test-zone-1a/%s", instanceID)}})
-	nodeClaim.StatusConditions().SetTrue(karpv1.ConditionTypeRebooting)
-	ExpectApplied(ctx, env.Client, nodeClaim)
-}
-
-func describedInstanceIDs() []string {
-	input := awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.CalledWithInput.Pop()
-	return input.Filters[0].Values
+func describeCalls() int {
+	return awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()
 }
 
 var _ = Describe("RootVolumeProvider", func() {
-	Context("InPlaceUpgrades", func() {
-		It("should support AMIs without product codes whose root snapshot is readable", func() {
-			upgrades, err := awsEnv.RootVolumeProvider.InPlaceUpgrades(ctx, []amifamily.AMI{{AmiID: "ami-1", RootSnapshotID: "snap-1"}})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(upgrades).To(Equal(map[string]*v1.InPlaceUpgrade{"ami-1": {Supported: true}}))
-		})
-		It("should reject AMIs with product codes", func() {
-			upgrades, err := awsEnv.RootVolumeProvider.InPlaceUpgrades(ctx, []amifamily.AMI{{AmiID: "ami-1", RootSnapshotID: "snap-1", HasProductCodes: true}})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(upgrades).To(Equal(map[string]*v1.InPlaceUpgrade{"ami-1": {Reason: v1.InPlaceUpgradeReasonProductCodes}}))
-		})
-		It("should reject AMIs whose root snapshot isn't readable", func() {
-			awsEnv.EC2API.DescribeSnapshotsBehavior.Output.Set(&ec2.DescribeSnapshotsOutput{
-				Snapshots: []ec2types.Snapshot{{SnapshotId: lo.ToPtr("snap-1")}},
-			})
-			upgrades, err := awsEnv.RootVolumeProvider.InPlaceUpgrades(ctx, []amifamily.AMI{
-				{AmiID: "ami-1", RootSnapshotID: "snap-1"},
-				{AmiID: "ami-2", RootSnapshotID: "snap-2"},
-				{AmiID: "ami-3"},
-			})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(upgrades).To(Equal(map[string]*v1.InPlaceUpgrade{
-				"ami-1": {Supported: true},
-				"ami-2": {Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable},
-				"ami-3": {Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable},
-			}))
-		})
-		It("should describe each root snapshot once", func() {
-			_, err := awsEnv.RootVolumeProvider.InPlaceUpgrades(ctx, []amifamily.AMI{
-				{AmiID: "ami-1", RootSnapshotID: "snap-1"},
-				{AmiID: "ami-1", RootSnapshotID: "snap-1"},
-				{AmiID: "ami-2", RootSnapshotID: "snap-2"},
-			})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(awsEnv.EC2API.DescribeSnapshotsBehavior.CalledWithInput.Len()).To(Equal(1))
-			input := awsEnv.EC2API.DescribeSnapshotsBehavior.CalledWithInput.Pop()
-			Expect(input.SnapshotIds).To(BeEmpty())
-			Expect(input.Filters).To(HaveLen(1))
-			Expect(lo.FromPtr(input.Filters[0].Name)).To(Equal("snapshot-id"))
-			Expect(input.Filters[0].Values).To(ConsistOf("snap-1", "snap-2"))
-		})
-		It("should return an error when snapshots can't be described", func() {
-			awsEnv.EC2API.DescribeSnapshotsBehavior.Error.Set(&smithy.GenericAPIError{Code: "UnauthorizedOperation"})
-			_, err := awsEnv.RootVolumeProvider.InPlaceUpgrades(ctx, []amifamily.AMI{{AmiID: "ami-1", RootSnapshotID: "snap-1"}})
-			Expect(err).To(HaveOccurred())
-		})
-	})
-	Context("UnsupportedNodeReason", func() {
-		var node *corev1.Node
-		var inst *instance.Instance
-		var ami amifamily.AMI
-		BeforeEach(func() {
-			node = coretest.Node()
-			node.Status.NodeInfo.KubeletVersion = fmt.Sprintf("v%s.4-eks-1234", awsEnv.VersionProvider.Get(ctx))
-			inst = &instance.Instance{
-				ID:                      instanceID,
-				State:                   ec2types.InstanceStateNameRunning,
-				Type:                    "m5.large",
-				EnaSupport:              true,
-				CurrentInstanceBootMode: ec2types.InstanceBootModeValuesLegacyBios,
-			}
-			ami = amifamily.AMI{AmiID: "ami-1", EnaSupport: true}
-		})
-		It("should pass a running node on the cluster's Kubernetes minor version", func() {
-			Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(BeEmpty())
-		})
-		It("should reject a missing node", func() {
-			Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, nil, inst, ami)).To(Equal(rootvolume.ReasonNodeNotFound))
-		})
-		It("should reject an instance that isn't running", func() {
-			inst.State = ec2types.InstanceStateNameStopping
-			Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(rootvolume.ReasonInstanceNotRunning))
-		})
-		It("should reject a node on another Kubernetes minor version", func() {
-			node.Status.NodeInfo.KubeletVersion = "v1.20.4-eks-1234"
-			Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(rootvolume.ReasonKubernetesVersionChanged))
-		})
-		DescribeTable("should check the instance type isn't bare metal",
-			func(instanceType ec2types.InstanceType, reason string) {
-				inst.Type = instanceType
-				Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(reason))
-			},
-			Entry("virtualized", ec2types.InstanceType("m5.large"), ""),
-			Entry("bare metal", ec2types.InstanceType("m5.metal"), rootvolume.ReasonBareMetal),
-			Entry("bare metal with a size suffix", ec2types.InstanceType("c7i.metal-24xl"), rootvolume.ReasonBareMetal),
-		)
-		DescribeTable("should check the AMI supports ENA when the instance has it enabled",
-			func(instanceEnaSupport, amiEnaSupport bool, reason string) {
-				inst.EnaSupport = instanceEnaSupport
-				ami.EnaSupport = amiEnaSupport
-				Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(reason))
-			},
-			Entry("both support it", true, true, ""),
-			Entry("only the AMI supports it", false, true, ""),
-			Entry("only the instance has it enabled", true, false, rootvolume.ReasonEnaSupport),
-		)
-		DescribeTable("should check the AMI supports sriov-net when the instance has it enabled",
-			func(instanceSriovNetSupport, amiSriovNetSupport bool, reason string) {
-				inst.SriovNetSupport = instanceSriovNetSupport
-				ami.SriovNetSupport = amiSriovNetSupport
-				Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(reason))
-			},
-			Entry("both support it", true, true, ""),
-			Entry("only the AMI supports it", false, true, ""),
-			Entry("only the instance has it enabled", true, false, rootvolume.ReasonSriovNetSupport),
-		)
-		DescribeTable("should check the AMI supports NitroTPM when the instance has it enabled",
-			func(instanceTpmSupport, amiTpmSupport bool, reason string) {
-				inst.TpmSupport = instanceTpmSupport
-				ami.TpmSupport = amiTpmSupport
-				Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(reason))
-			},
-			Entry("both support it", true, true, ""),
-			Entry("only the AMI supports it", false, true, ""),
-			Entry("only the instance has it enabled", true, false, rootvolume.ReasonTpmSupport),
-		)
-		DescribeTable("should check the AMI boot mode matches the instance boot mode",
-			func(instanceBootMode ec2types.InstanceBootModeValues, amiBootMode ec2types.BootModeValues, reason string) {
-				inst.CurrentInstanceBootMode = instanceBootMode
-				ami.BootMode = amiBootMode
-				Expect(awsEnv.RootVolumeProvider.UnsupportedNodeReason(ctx, node, inst, ami)).To(Equal(reason))
-			},
-			Entry("both uefi", ec2types.InstanceBootModeValuesUefi, ec2types.BootModeValuesUefi, ""),
-			Entry("both legacy-bios", ec2types.InstanceBootModeValuesLegacyBios, ec2types.BootModeValuesLegacyBios, ""),
-			Entry("uefi-preferred AMI", ec2types.InstanceBootModeValuesLegacyBios, ec2types.BootModeValuesUefiPreferred, ""),
-			Entry("AMI without a boot mode", ec2types.InstanceBootModeValuesUefi, ec2types.BootModeValues(""), ""),
-			Entry("uefi AMI on a legacy-bios instance", ec2types.InstanceBootModeValuesLegacyBios, ec2types.BootModeValuesUefi, rootvolume.ReasonBootMode),
-			Entry("legacy-bios AMI on a uefi instance", ec2types.InstanceBootModeValuesUefi, ec2types.BootModeValuesLegacyBios, rootvolume.ReasonBootMode),
-		)
-	})
 	Context("Replace", func() {
 		It("should create a task that restores the root volume from the AMI and deletes the replaced volume", func() {
 			task, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
@@ -292,6 +149,29 @@ var _ = Describe("RootVolumeProvider", func() {
 			Expect(task.ID).ToNot(Equal("replacevol-done"))
 			Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(1))
 		})
+		It("should create a task when describing tasks is denied", func() {
+			awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Error.Set(&smithy.GenericAPIError{Code: "UnauthorizedOperation"})
+			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(1))
+		})
+		It("should not create a task when the task lookup fails", func() {
+			awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Error.Set(fmt.Errorf("unavailable"))
+			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
+			Expect(err).To(HaveOccurred())
+			Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
+		})
+		It("should describe the instance's tasks before creating one, even when a task is cached", func() {
+			storeTask("replacevol-running", "ami-old", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now())
+			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			storeTask("replacevol-running", "ami-old", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now())
+			task, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(task.ID).ToNot(Equal("replacevol-running"))
+			Expect(describeCalls()).To(Equal(2))
+			Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(1))
+		})
 		It("should fail the reboot when EC2 rejects the task", func() {
 			awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Error.Set(&smithy.GenericAPIError{Code: "IncorrectState"})
 			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
@@ -302,12 +182,21 @@ var _ = Describe("RootVolumeProvider", func() {
 			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
 			Expect(cloudprovider.IsNodeClaimNotFoundError(err)).To(BeTrue())
 		})
-		It("should return a retryable error when EC2 throttles the call", func() {
-			awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Error.Set(&smithy.GenericAPIError{Code: "RequestLimitExceeded"})
-			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
-			Expect(err).To(HaveOccurred())
-			Expect(cloudprovider.IsNodeRebootFailedError(err)).To(BeFalse())
-		})
+		DescribeTable("should return a retryable error when EC2 can't take the call right now",
+			func(err error) {
+				awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Error.Set(err)
+				_, err = awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
+				Expect(err).To(HaveOccurred())
+				Expect(cloudprovider.IsNodeRebootFailedError(err)).To(BeFalse())
+				Expect(cloudprovider.IsNodeClaimNotFoundError(err)).To(BeFalse())
+			},
+			Entry("throttled", &smithy.GenericAPIError{Code: "RequestLimitExceeded"}),
+			Entry("internal error", &smithy.GenericAPIError{Code: "InternalError"}),
+			Entry("unavailable", &smithy.GenericAPIError{Code: "Unavailable"}),
+			Entry("service unavailable", &smithy.GenericAPIError{Code: "ServiceUnavailable"}),
+			Entry("server fault", &smithy.GenericAPIError{Code: "SomethingBroke", Fault: smithy.FaultServer}),
+			Entry("not an API error", fmt.Errorf("connection reset")),
+		)
 	})
 	Context("LatestTask", func() {
 		It("should return nil when the instance has no task", func() {
@@ -342,23 +231,26 @@ var _ = Describe("RootVolumeProvider", func() {
 			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).To(HaveOccurred())
 		})
-		It("should describe every instance whose NodeClaim is rebooting in one call", func() {
-			rebootingNodeClaim("i-11111111111111111")
-			rebootingNodeClaim("i-22222222222222222")
-			ExpectApplied(ctx, env.Client, coretest.NodeClaim(karpv1.NodeClaim{Status: karpv1.NodeClaimStatus{ProviderID: "aws:///test-zone-1a/i-33333333333333333"}}))
+		It("should describe the instances of concurrent lookups in one call", func() {
 			storeInstanceTask("i-11111111111111111", "replacevol-1", "ami-new", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now(), tags)
-			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(1))
-			Expect(describedInstanceIDs()).To(ConsistOf(instanceID, "i-11111111111111111", "i-22222222222222222"))
-
-			task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, "i-11111111111111111")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(task.ID).To(Equal("replacevol-1"))
-			task, err = awsEnv.RootVolumeProvider.LatestTask(ctx, "i-22222222222222222")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(task).To(BeNil())
-			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(1))
+			storeInstanceTask("i-22222222222222222", "replacevol-2", "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now(), tags)
+			expected := map[string]string{"i-11111111111111111": "replacevol-1", "i-22222222222222222": "replacevol-2", instanceID: ""}
+			var wg sync.WaitGroup
+			for id, taskID := range expected {
+				wg.Go(func() {
+					defer GinkgoRecover()
+					task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, id)
+					Expect(err).ToNot(HaveOccurred())
+					if taskID == "" {
+						Expect(task).To(BeNil())
+					} else {
+						Expect(task.ID).To(Equal(taskID))
+					}
+				})
+			}
+			wg.Wait()
+			Expect(describeCalls()).To(Equal(1))
+			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.CalledWithInput.Pop().Filters[0].Values).To(ConsistOf(lo.Keys(expected)))
 		})
 		It("should page through the tasks 50 at a time", func() {
 			for i := range 60 {
@@ -368,70 +260,87 @@ var _ = Describe("RootVolumeProvider", func() {
 			task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(task.ID).To(Equal("replacevol-latest"))
-			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(2))
+			Expect(describeCalls()).To(Equal(2))
 			Expect(lo.FromPtr(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.CalledWithInput.Pop().MaxResults)).To(BeNumerically("==", 50))
 		})
-		It("should read an unfinished task from the cache", func() {
-			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
+		It("should read an instance without a task from the cache", func() {
+			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
-			describeCalls := awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()
+			storeTask("replacevol-new", "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now())
+			awsEnv.Clock.Step(time.Minute)
+			task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(task).To(BeNil())
+			Expect(describeCalls()).To(Equal(1))
+		})
+		It("should never describe a finished task again", func() {
+			storeTask("replacevol-done", "ami-new", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now())
+			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			awsEnv.Clock.Step(time.Hour)
+			task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(task.ID).To(Equal("replacevol-done"))
+			Expect(describeCalls()).To(Equal(1))
+		})
+		It("should read an unfinished task from the cache until it is 15s old", func() {
+			storeTask("replacevol-running", "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now())
+			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			storeTask("replacevol-running", "ami-new", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now())
+
+			awsEnv.Clock.Step(14 * time.Second)
 			task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(task.Finished()).To(BeFalse())
-			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(describeCalls))
-		})
-	})
-	Context("SyncLatestTask", func() {
-		It("should read an unfinished task that was just described from the cache", func() {
-			storeTask("replacevol-running", "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now())
-			_, err := awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
-			Expect(err).ToNot(HaveOccurred())
-			_, err = awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(1))
-		})
-		It("should leave out rebooting instances whose task finished", func() {
-			rebootingNodeClaim("i-11111111111111111")
-			rebootingNodeClaim("i-22222222222222222")
-			storeTask("replacevol-running", "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now())
-			storeInstanceTask("i-11111111111111111", "replacevol-1", "ami-new", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now(), tags)
-			storeInstanceTask("i-22222222222222222", "replacevol-2", "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, time.Now(), tags)
-			_, err := awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(describedInstanceIDs()).To(ConsistOf(instanceID, "i-11111111111111111", "i-22222222222222222"))
+			Expect(describeCalls()).To(Equal(1))
 
-			awsEnv.Clock.Step(time.Minute)
-			_, err = awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
+			awsEnv.Clock.Step(time.Second)
+			task, err = awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(describedInstanceIDs()).To(ConsistOf(instanceID, "i-22222222222222222"))
+			Expect(task.Succeeded()).To(BeTrue())
+			Expect(describeCalls()).To(Equal(2))
 		})
-		It("should read a finished task from the cache", func() {
-			storeTask("replacevol-done", "ami-new", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now())
-			_, err := awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
+		It("should read a task it just created from the cache", func() {
+			_, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
 			Expect(err).ToNot(HaveOccurred())
-			_, err = awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
+			calls := describeCalls()
+			task, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(1))
+			Expect(task.Finished()).To(BeFalse())
+			Expect(describeCalls()).To(Equal(calls))
 		})
-		It("should describe an unfinished task again and count it once it finishes", func() {
+		It("should count a task once, when it is first seen finished", func() {
 			task, err := awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-new", "op-1", tags)
 			Expect(err).ToNot(HaveOccurred())
 			storeTask(task.ID, "ami-new", ec2types.ReplaceRootVolumeTaskStateInProgress, task.StartTime)
 			awsEnv.Clock.Step(time.Minute)
-			task, err = awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
+			task, err = awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(task.State).To(Equal(ec2types.ReplaceRootVolumeTaskStateInProgress))
+			_, found := FindMetricWithLabelValues("karpenter_cloudprovider_root_volume_replacement_tasks_total", map[string]string{"state": "failed-detached"})
+			Expect(found).To(BeFalse())
 
 			storeTask(task.ID, "ami-new", ec2types.ReplaceRootVolumeTaskStateFailedDetached, task.StartTime)
 			awsEnv.Clock.Step(time.Minute)
-			task, err = awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
+			task, err = awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(task.Failed()).To(BeTrue())
 			ExpectMetricCounterValue(rootvolume.TasksTotal, 1, map[string]string{"state": "failed-detached"})
 
-			_, err = awsEnv.RootVolumeProvider.SyncLatestTask(ctx, instanceID)
+			awsEnv.Clock.Step(time.Minute)
+			_, err = awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			_, err = awsEnv.RootVolumeProvider.Replace(ctx, instanceID, "ami-newer", "op-2", tags)
 			Expect(err).ToNot(HaveOccurred())
 			ExpectMetricCounterValue(rootvolume.TasksTotal, 1, map[string]string{"state": "failed-detached"})
+		})
+		It("should not count a task that was first seen finished", func() {
+			storeTask("replacevol-done", "ami-new", ec2types.ReplaceRootVolumeTaskStateSucceeded, time.Now())
+			_, err := awsEnv.RootVolumeProvider.LatestTask(ctx, instanceID)
+			Expect(err).ToNot(HaveOccurred())
+			_, found := FindMetricWithLabelValues("karpenter_cloudprovider_root_volume_replacement_tasks_total", map[string]string{"state": "succeeded"})
+			Expect(found).To(BeFalse())
 		})
 	})
 })

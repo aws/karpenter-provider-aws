@@ -706,8 +706,13 @@ spec:
                       inPlaceUpgrade:
                         description: |-
                           InPlaceUpgrade reports whether a running instance's root volume can be replaced with one restored from this AMI.
-                          It is only set when the EC2NodeClass's amiDriftPolicy is ReplaceRootVolume.
+                          It is only set when the EC2NodeClass's amiDriftPolicy is ReplaceRootVolume and the RebootForDrift feature gate is
+                          enabled.
                         properties:
+                          lastTransitionTime:
+                            description: LastTransitionTime is when the result last changed, including when it became unknown.
+                            format: date-time
+                            type: string
                           message:
                             description: Message explains why the AMI failed the check, such as the call the controller isn't authorized to make.
                             type: string
@@ -715,10 +720,12 @@ spec:
                             description: Reason names the check the AMI failed.
                             type: string
                           supported:
-                            description: Supported is true when the AMI passes every check.
+                            description: |-
+                              Supported is true when the AMI passes every check, false when it fails one, and unset while a check can't
+                              complete.
                             type: boolean
                         required:
-                          - supported
+                          - lastTransitionTime
                         type: object
                       name:
                         description: Name of the AMI

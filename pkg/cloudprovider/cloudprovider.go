@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
@@ -82,6 +83,7 @@ type CloudProvider struct {
 	legacyRepairPolicies        bool
 	rebootForRepair             bool
 	caBundle                    *string
+	clk                         clock.Clock
 }
 
 func New(
@@ -112,6 +114,7 @@ func New(
 		nvidiaDRAProvider:           nvidiadra.NewDefaultProvider(),
 		efaDRAProvider:              efadra.NewDefaultProvider(),
 		caBundle:                    caBundle,
+		clk:                         clock.RealClock{},
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -132,6 +135,11 @@ func WithLegacyRepairPolicies(enabled bool) Option {
 // WithRebootForRepair makes the reboot-clearable repair policies reboot the node in place instead of replacing it.
 func WithRebootForRepair(enabled bool) Option {
 	return func(c *CloudProvider) { c.rebootForRepair = enabled }
+}
+
+// WithClock sets the clock that times how long AMI drift waits for an unknown in-place upgrade result.
+func WithClock(clk clock.Clock) Option {
+	return func(c *CloudProvider) { c.clk = clk }
 }
 
 // Create a NodeClaim given the constraints.
@@ -335,18 +343,12 @@ func (c *CloudProvider) replaceRootVolume(ctx context.Context, nodeClaim *karpv1
 		}
 		return fmt.Errorf("resolving nodeclass, %w", err)
 	}
-	imageID, err := c.resolveAMI(ctx, nodeClaim, nodeClass)
-	if err != nil {
-		return fmt.Errorf("resolving ami, %w", err)
-	}
-	if imageID == "" {
-		return cloudprovider.NewNodeRebootFailedError(fmt.Errorf("no ami is compatible with the instance type"))
-	}
 	// The drain can end long after GetDriftStatus decided, so the drift is checked again before acting on it.
 	driftStatus, err := c.driftStatus(ctx, nodeClaim, nodeClass)
 	switch {
-	// A retry after a restart joins the running task.
+	// A retry after a restart joins the running task, which reboots the instance.
 	case cloudprovider.IsDriftOperationInProgressError(err):
+		return nil
 	case err != nil:
 		return fmt.Errorf("checking drift, %w", err)
 	// The drift is already resolved, so a plain reboot completes the reboot without replacing the root volume.
@@ -355,6 +357,10 @@ func (c *CloudProvider) replaceRootVolume(ctx context.Context, nodeClaim *karpv1
 	// The node is already drained, so failing the reboot deletes the NodeClaim and provisioning replaces it.
 	case driftStatus.Action != cloudprovider.Reboot:
 		return cloudprovider.NewNodeRebootFailedError(serrors.Wrap(fmt.Errorf("drift can no longer be resolved in place"), "reason", driftStatus.Reason))
+	}
+	imageID, err := c.resolveAMI(ctx, nodeClaim, nodeClass)
+	if err != nil {
+		return fmt.Errorf("resolving ami, %w", err)
 	}
 	tags, err := utils.GetTags(nodeClass, nodeClaim, options.FromContext(ctx).ClusterName)
 	if err != nil {

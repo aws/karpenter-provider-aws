@@ -79,22 +79,27 @@ type AMI struct {
 	// +required
 	Requirements []corev1.NodeSelectorRequirement `json:"requirements"`
 	// InPlaceUpgrade reports whether a running instance's root volume can be replaced with one restored from this AMI.
-	// It is only set when the EC2NodeClass's amiDriftPolicy is ReplaceRootVolume.
+	// It is only set when the EC2NodeClass's amiDriftPolicy is ReplaceRootVolume and the RebootForDrift feature gate is
+	// enabled.
 	// +optional
 	InPlaceUpgrade *InPlaceUpgrade `json:"inPlaceUpgrade,omitempty" hash:"ignore"`
 }
 
 // InPlaceUpgrade is the result of the AMI-level checks for replacing a running instance's root volume.
 type InPlaceUpgrade struct {
-	// Supported is true when the AMI passes every check.
-	// +required
-	Supported bool `json:"supported"`
+	// Supported is true when the AMI passes every check, false when it fails one, and unset while a check can't
+	// complete.
+	// +optional
+	Supported *bool `json:"supported,omitempty"`
 	// Reason names the check the AMI failed.
 	// +optional
 	Reason InPlaceUpgradeReason `json:"reason,omitempty"`
 	// Message explains why the AMI failed the check, such as the call the controller isn't authorized to make.
 	// +optional
 	Message string `json:"message,omitempty"`
+	// LastTransitionTime is when the result last changed, including when it became unknown.
+	// +required
+	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
 }
 
 // InPlaceUpgradeReason names an AMI-level check that keeps an AMI from replacing a running instance's root volume.

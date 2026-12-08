@@ -193,7 +193,7 @@ func NewEnvironment(ctx context.Context, env *coretest.Environment) *Environment
 	lo.Must0(instanceTypesProvider.UpdateInstanceTypeOfferings(ctx))
 	instanceStatusProvider := instancestatus.NewDefaultProvider(ec2api, clock)
 	rootVolumeTaskCache := cache.New(awscache.RootVolumeReplacementTaskTTL, awscache.DefaultCleanupInterval)
-	rootVolumeProvider := rootvolume.NewDefaultProvider(ec2api, env.Client, versionProvider, clock, rootVolumeTaskCache)
+	rootVolumeProvider := rootvolume.NewDefaultProvider(ctx, ec2api, clock, rootVolumeTaskCache)
 	launchTemplateProvider := launchtemplate.NewDefaultProvider(
 		ctx,
 		launchTemplateCache,

@@ -54,7 +54,6 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/efadra"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instancestatus"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/nvidiadra"
-	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
 
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -111,7 +110,7 @@ var _ = BeforeSuite(func() {
 	fakeClock = clock.NewFakeClock(time.Now())
 	recorder = events.NewRecorder(&record.FakeRecorder{})
 	cloudProvider = cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, recorder,
-		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.InstanceTypeStore, lo.ToPtr("test-ca-bundle"))
+		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.InstanceTypeStore, lo.ToPtr("test-ca-bundle"), cloudprovider.WithClock(fakeClock))
 	cluster = state.NewCluster(fakeClock, env.Client, cloudProvider)
 	prov = provisioning.NewProvisioner(env.Client, recorder, cloudProvider, cluster, fakeClock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), prediction.NewStore(env.Client))
 })
@@ -1825,44 +1824,62 @@ var _ = Describe("CloudProvider", func() {
 				Expect(isDrifted.Action).To(Equal(corecloudprovider.NoOp))
 			})
 		})
+		// storeTask also marks the NodeClaim rebooting, since only a reboot creates a task.
+		storeTask := func(imageID string, state ec2types.ReplaceRootVolumeTaskState) {
+			awsEnv.EC2API.ReplaceRootVolumeTasks.Store("replacevol-1", ec2types.ReplaceRootVolumeTask{
+				ReplaceRootVolumeTaskId: aws.String("replacevol-1"),
+				InstanceId:              instance.InstanceId,
+				ImageId:                 aws.String(imageID),
+				TaskState:               state,
+				StartTime:               aws.String(time.Now().UTC().Format(time.RFC3339)),
+				Tags:                    []ec2types.Tag{{Key: aws.String("kubernetes.io/cluster/test-cluster"), Value: aws.String("owned")}},
+			})
+			nodeClaim.StatusConditions().SetTrueWithReason(karpv1.ConditionTypeRebooting, karpv1.RebootReasonIssued, "")
+		}
+		setInPlaceUpgrade := func(inPlaceUpgrade *v1.InPlaceUpgrade) {
+			for i := range nodeClass.Status.AMIs {
+				nodeClass.Status.AMIs[i].InPlaceUpgrade = inPlaceUpgrade.DeepCopy()
+			}
+			ExpectApplied(ctx, env.Client, nodeClass)
+		}
+		setInstance := func(override ec2types.Instance) {
+			instance = test.EC2Instance(instance, override)
+			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
+				Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
+			})
+		}
 		Context("In-place AMI drift", func() {
 			var eventRecorder *coretest.EventRecorder
 			var provider *cloudprovider.CloudProvider
 			var node *corev1.Node
 			reboot := corecloudprovider.DriftStatus{Action: corecloudprovider.Reboot, Reason: cloudprovider.AMIDrift}
 			replace := corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.AMIDrift}
-			// storeTask also marks the NodeClaim rebooting, since only a reboot creates a task.
-			storeTask := func(imageID string, state ec2types.ReplaceRootVolumeTaskState) {
-				awsEnv.EC2API.ReplaceRootVolumeTasks.Store("replacevol-1", ec2types.ReplaceRootVolumeTask{
-					ReplaceRootVolumeTaskId: aws.String("replacevol-1"),
-					InstanceId:              instance.InstanceId,
-					ImageId:                 aws.String(imageID),
-					TaskState:               state,
-					StartTime:               aws.String(time.Now().UTC().Format(time.RFC3339)),
-					Tags:                    []ec2types.Tag{{Key: aws.String("kubernetes.io/cluster/test-cluster"), Value: aws.String("owned")}},
-				})
-				nodeClaim.StatusConditions().SetTrueWithReason(karpv1.ConditionTypeRebooting, karpv1.RebootReasonIssued, "")
+			expectUnsupportedReason := func(reason string) {
+				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
+				Expect(err).ToNot(HaveOccurred())
+				if reason == "" {
+					Expect(driftStatus).To(Equal(reboot))
+					Expect(eventRecorder.Calls("InPlaceUpgradeUnsupported")).To(Equal(0))
+					return
+				}
+				Expect(driftStatus).To(Equal(replace))
+				Expect(eventRecorder.Calls("InPlaceUpgradeUnsupported")).To(Equal(1))
+				Expect(eventRecorder.DetectedEvent(fmt.Sprintf("Replacing the node instead of its root volume, %s", reason))).To(BeTrue())
 			}
 			BeforeEach(func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{RebootForDrift: lo.ToPtr(true)}}))
 				eventRecorder = coretest.NewEventRecorder()
 				provider = cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, eventRecorder, env.Client, awsEnv.AMIProvider,
 					awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.InstanceTypeStore,
-					lo.ToPtr("test-ca-bundle"))
+					lo.ToPtr("test-ca-bundle"), cloudprovider.WithClock(fakeClock))
 				nodeClass.Spec.AMIDriftPolicy = lo.ToPtr(v1.AMIDriftPolicyReplaceRootVolume)
 				nodeClass.Spec.AMIFamily = lo.ToPtr(v1.AMIFamilyAL2023)
 				nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{ID: armAMIID}, {ID: amdAMIID}}
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = &v1.InPlaceUpgrade{Supported: true}
-				}
-				ExpectApplied(ctx, env.Client, nodeClass)
-				instance.InstanceType = "m5.large"
-				awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
-					Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
-				})
+				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(true), LastTransitionTime: metav1.NewTime(fakeClock.Now())})
+				setInstance(ec2types.Instance{InstanceType: "m5.large"})
 				nodeClaim.Labels[corev1.LabelInstanceTypeStable] = "m5.large"
 				nodeClaim.Status.ImageID = fake.ImageID()
 				node = coretest.Node(coretest.NodeOptions{ProviderID: nodeClaim.Status.ProviderID})
-				node.Status.NodeInfo.KubeletVersion = fmt.Sprintf("v%s.0-eks-1234", awsEnv.VersionProvider.Get(ctx))
 				ExpectApplied(ctx, env.Client, node)
 			})
 			It("should not drift a NodeClaim on the EC2NodeClass AMI", func() {
@@ -1876,15 +1893,17 @@ var _ = Describe("CloudProvider", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(driftStatus).To(Equal(reboot))
 			})
-			It("should replace a NodeClaim when the controller isn't authorized to replace its root volume with the target AMI", func() {
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = &v1.InPlaceUpgrade{Reason: v1.InPlaceUpgradeReasonUnauthorized, Message: "denied"}
-				}
-				ExpectApplied(ctx, env.Client, nodeClass)
+			It("should replace a NodeClaim drifted only by its AMI without looking up tasks when the RebootForDrift feature gate is disabled", func() {
+				ctx = options.ToContext(ctx, test.Options())
+				storeTask(amdAMIID, ec2types.ReplaceRootVolumeTaskStateInProgress)
 				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(driftStatus).To(Equal(replace))
-				Expect(eventRecorder.DetectedEvent("Replacing the node instead of its root volume, Unauthorized")).To(BeTrue())
+				Expect(awsEnv.EC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(0))
+			})
+			It("should replace a NodeClaim when the controller isn't authorized to replace its root volume with the target AMI", func() {
+				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(false), Reason: v1.InPlaceUpgradeReasonUnauthorized, Message: "denied", LastTransitionTime: metav1.NewTime(fakeClock.Now())})
+				expectUnsupportedReason(string(v1.InPlaceUpgradeReasonUnauthorized))
 			})
 			It("should not look up tasks for a NodeClaim that never rebooted", func() {
 				storeTask(amdAMIID, ec2types.ReplaceRootVolumeTaskStateSucceeded)
@@ -1902,10 +1921,7 @@ var _ = Describe("CloudProvider", func() {
 				Expect(driftStatus).To(Equal(replace))
 			})
 			It("should replace a NodeClaim drifted by its AMI and its subnet", func() {
-				instance.SubnetId = aws.String(fake.SubnetID())
-				awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
-					Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
-				})
+				setInstance(ec2types.Instance{SubnetId: aws.String(fake.SubnetID())})
 				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(driftStatus).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.SubnetDrift}))
@@ -1917,56 +1933,77 @@ var _ = Describe("CloudProvider", func() {
 				Expect(driftStatus).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.NodeClassDrift}))
 			})
 			It("should replace a NodeClaim when the AMI can't be used in place", func() {
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = &v1.InPlaceUpgrade{Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable}
-				}
-				ExpectApplied(ctx, env.Client, nodeClass)
-				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(driftStatus).To(Equal(replace))
-				Expect(eventRecorder.Calls("InPlaceUpgradeUnsupported")).To(Equal(1))
-				Expect(eventRecorder.DetectedEvent("Replacing the node instead of its root volume, SnapshotNotReadable")).To(BeTrue())
+				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(false), Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable, LastTransitionTime: metav1.NewTime(fakeClock.Now())})
+				expectUnsupportedReason(string(v1.InPlaceUpgradeReasonSnapshotNotReadable))
 			})
-			It("should return an error until the AMI's in-place upgrade support is known", func() {
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = nil
-				}
+			It("should replace a NodeClaim when no EC2NodeClass AMI is compatible with its instance type", func() {
+				nodeClass.Status.AMIs = lo.Filter(nodeClass.Status.AMIs, func(ami v1.AMI, _ int) bool { return ami.ID == armAMIID })
 				ExpectApplied(ctx, env.Client, nodeClass)
+				expectUnsupportedReason(cloudprovider.ReasonNoCompatibleAMI)
+			})
+			It("should return an error until the AMI's in-place upgrade support is computed", func() {
+				setInPlaceUpgrade(nil)
 				_, err := provider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).To(HaveOccurred())
+				Expect(corecloudprovider.IsDriftOperationInProgressError(err)).To(BeFalse())
 			})
-			It("should replace a NodeClaim whose kubelet runs another Kubernetes minor version", func() {
-				node.Status.NodeInfo.KubeletVersion = "v1.20.0-eks-1234"
-				ExpectApplied(ctx, env.Client, node)
-				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(driftStatus).To(Equal(replace))
-				Expect(eventRecorder.DetectedEvent("Replacing the node instead of its root volume, KubernetesVersionChanged")).To(BeTrue())
+			It("should return an error while the AMI's in-place upgrade support is unknown, then replace the NodeClaim once the timeout passes", func() {
+				setInPlaceUpgrade(&v1.InPlaceUpgrade{LastTransitionTime: metav1.NewTime(fakeClock.Now())})
+				_, err := provider.GetDriftStatus(ctx, nodeClaim)
+				Expect(err).To(HaveOccurred())
+				Expect(corecloudprovider.IsDriftOperationInProgressError(err)).To(BeFalse())
+				Expect(eventRecorder.Calls("InPlaceUpgradeUnsupported")).To(Equal(0))
+				fakeClock.Step(cloudprovider.InPlaceUpgradeUnknownTimeout)
+				expectUnsupportedReason(cloudprovider.ReasonInPlaceUpgradeUnknown)
 			})
-			DescribeTable("should replace a NodeClaim whose instance settings the AMI doesn't support",
-				func(override ec2types.Instance, reason string) {
-					instance = test.EC2Instance(instance, override)
-					awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
-						Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
-					})
-					driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
-					Expect(err).ToNot(HaveOccurred())
-					Expect(driftStatus).To(Equal(replace))
-					Expect(eventRecorder.DetectedEvent(fmt.Sprintf("Replacing the node instead of its root volume, %s", reason))).To(BeTrue())
-				},
-				Entry("ENA", ec2types.Instance{EnaSupport: aws.Bool(true)}, rootvolume.ReasonEnaSupport),
-				Entry("sriov-net", ec2types.Instance{SriovNetSupport: aws.String("simple")}, rootvolume.ReasonSriovNetSupport),
-				Entry("NitroTPM", ec2types.Instance{TpmSupport: aws.String("v2.0")}, rootvolume.ReasonTpmSupport),
-			)
+			It("should replace a NodeClaim whose node is gone", func() {
+				ExpectDeleted(ctx, env.Client, node)
+				expectUnsupportedReason(cloudprovider.ReasonNodeNotFound)
+			})
 			It("should replace a NodeClaim whose instance isn't running", func() {
-				instance.State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopped}
-				awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
-					Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
-				})
-				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(driftStatus).To(Equal(replace))
+				setInstance(ec2types.Instance{State: &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopping}})
+				expectUnsupportedReason(cloudprovider.ReasonInstanceNotRunning)
 			})
+			DescribeTable("should check the instance type isn't bare metal",
+				func(instanceType ec2types.InstanceType, reason string) {
+					setInstance(ec2types.Instance{InstanceType: instanceType})
+					expectUnsupportedReason(reason)
+				},
+				Entry("virtualized", ec2types.InstanceType("m5.large"), ""),
+				Entry("bare metal", ec2types.InstanceType("m5.metal"), cloudprovider.ReasonBareMetal),
+				Entry("bare metal with a size suffix", ec2types.InstanceType("c7i.metal-24xl"), cloudprovider.ReasonBareMetal),
+			)
+			DescribeTable("should check the AMI supports the instance's settings",
+				func(override ec2types.Instance, image ec2types.Image, reason string) {
+					setInstance(override)
+					images := awsEnv.EC2API.DescribeImagesOutput.Clone()
+					for i := range images.Images {
+						if lo.FromPtr(images.Images[i].ImageId) == amdAMIID {
+							images.Images[i].EnaSupport = image.EnaSupport
+							images.Images[i].SriovNetSupport = image.SriovNetSupport
+							images.Images[i].TpmSupport = image.TpmSupport
+							images.Images[i].BootMode = image.BootMode
+						}
+					}
+					awsEnv.EC2API.DescribeImagesOutput.Set(images)
+					expectUnsupportedReason(reason)
+				},
+				Entry("both support ENA", ec2types.Instance{EnaSupport: aws.Bool(true)}, ec2types.Image{EnaSupport: aws.Bool(true)}, ""),
+				Entry("only the AMI supports ENA", ec2types.Instance{}, ec2types.Image{EnaSupport: aws.Bool(true)}, ""),
+				Entry("only the instance has ENA enabled", ec2types.Instance{EnaSupport: aws.Bool(true)}, ec2types.Image{}, cloudprovider.ReasonEnaSupport),
+				Entry("both support sriov-net", ec2types.Instance{SriovNetSupport: aws.String("simple")}, ec2types.Image{SriovNetSupport: aws.String("simple")}, ""),
+				Entry("only the AMI supports sriov-net", ec2types.Instance{}, ec2types.Image{SriovNetSupport: aws.String("simple")}, ""),
+				Entry("only the instance has sriov-net enabled", ec2types.Instance{SriovNetSupport: aws.String("simple")}, ec2types.Image{}, cloudprovider.ReasonSriovNetSupport),
+				Entry("both support NitroTPM", ec2types.Instance{TpmSupport: aws.String("v2.0")}, ec2types.Image{TpmSupport: ec2types.TpmSupportValuesV20}, ""),
+				Entry("only the AMI supports NitroTPM", ec2types.Instance{}, ec2types.Image{TpmSupport: ec2types.TpmSupportValuesV20}, ""),
+				Entry("only the instance has NitroTPM enabled", ec2types.Instance{TpmSupport: aws.String("v2.0")}, ec2types.Image{}, cloudprovider.ReasonTpmSupport),
+				Entry("both uefi", ec2types.Instance{CurrentInstanceBootMode: ec2types.InstanceBootModeValuesUefi}, ec2types.Image{BootMode: ec2types.BootModeValuesUefi}, ""),
+				Entry("both legacy-bios", ec2types.Instance{CurrentInstanceBootMode: ec2types.InstanceBootModeValuesLegacyBios}, ec2types.Image{BootMode: ec2types.BootModeValuesLegacyBios}, ""),
+				Entry("uefi-preferred AMI", ec2types.Instance{CurrentInstanceBootMode: ec2types.InstanceBootModeValuesLegacyBios}, ec2types.Image{BootMode: ec2types.BootModeValuesUefiPreferred}, ""),
+				Entry("AMI without a boot mode", ec2types.Instance{CurrentInstanceBootMode: ec2types.InstanceBootModeValuesUefi}, ec2types.Image{}, ""),
+				Entry("uefi AMI on a legacy-bios instance", ec2types.Instance{CurrentInstanceBootMode: ec2types.InstanceBootModeValuesLegacyBios}, ec2types.Image{BootMode: ec2types.BootModeValuesUefi}, cloudprovider.ReasonBootMode),
+				Entry("legacy-bios AMI on a uefi instance", ec2types.Instance{CurrentInstanceBootMode: ec2types.InstanceBootModeValuesUefi}, ec2types.Image{BootMode: ec2types.BootModeValuesLegacyBios}, cloudprovider.ReasonBootMode),
+			)
 			DescribeTable("should report the drift operation in progress while the root volume replacement is unfinished",
 				func(state ec2types.ReplaceRootVolumeTaskState) {
 					storeTask(amdAMIID, state)
@@ -1977,13 +2014,33 @@ var _ = Describe("CloudProvider", func() {
 				Entry("in-progress", ec2types.ReplaceRootVolumeTaskStateInProgress),
 				Entry("failing", ec2types.ReplaceRootVolumeTaskStateFailing),
 			)
+			DescribeTable("should report the drift operation in progress for any drift while the root volume replacement is unfinished",
+				func(policy v1.AMIDriftPolicy, drift func()) {
+					nodeClass.Spec.AMIDriftPolicy = lo.ToPtr(policy)
+					ExpectApplied(ctx, env.Client, nodeClass)
+					storeTask(amdAMIID, ec2types.ReplaceRootVolumeTaskStateInProgress)
+					drift()
+					driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
+					Expect(corecloudprovider.IsDriftOperationInProgressError(err)).To(BeTrue())
+					Expect(driftStatus.Action).To(Equal(corecloudprovider.NoOp))
+				},
+				Entry("security group drift", v1.AMIDriftPolicyReplaceRootVolume, func() {
+					setInstance(ec2types.Instance{SecurityGroups: []ec2types.GroupIdentifier{{GroupId: aws.String(fake.SecurityGroupID())}}})
+				}),
+				Entry("security group drift with amiDriftPolicy ReplaceInstance", v1.AMIDriftPolicyReplaceInstance, func() {
+					setInstance(ec2types.Instance{SecurityGroups: []ec2types.GroupIdentifier{{GroupId: aws.String(fake.SecurityGroupID())}}})
+				}),
+				Entry("subnet drift", v1.AMIDriftPolicyReplaceRootVolume, func() {
+					setInstance(ec2types.Instance{SubnetId: aws.String(fake.SubnetID())})
+				}),
+				Entry("static drift", v1.AMIDriftPolicyReplaceRootVolume, func() {
+					nodeClaim.Annotations[v1.AnnotationEC2NodeClassHash] = "other-hash"
+				}),
+			)
 			DescribeTable("should replace a NodeClaim whose root volume replacement failed",
 				func(state ec2types.ReplaceRootVolumeTaskState) {
 					storeTask(amdAMIID, state)
-					driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
-					Expect(err).ToNot(HaveOccurred())
-					Expect(driftStatus).To(Equal(replace))
-					Expect(eventRecorder.DetectedEvent("Replacing the node instead of its root volume, RootVolumeReplacementFailed")).To(BeTrue())
+					expectUnsupportedReason(cloudprovider.ReasonRootVolumeReplacementFailed)
 				},
 				Entry("failed", ec2types.ReplaceRootVolumeTaskStateFailed),
 				Entry("failed-detached", ec2types.ReplaceRootVolumeTaskStateFailedDetached),
@@ -2011,21 +2068,14 @@ var _ = Describe("CloudProvider", func() {
 		})
 		Context("Reboot after AMI drift", func() {
 			BeforeEach(func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{RebootForDrift: lo.ToPtr(true)}}))
 				nodeClass.Spec.AMIDriftPolicy = lo.ToPtr(v1.AMIDriftPolicyReplaceRootVolume)
 				nodeClass.Spec.AMIFamily = lo.ToPtr(v1.AMIFamilyAL2023)
 				nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{ID: armAMIID}, {ID: amdAMIID}}
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = &v1.InPlaceUpgrade{Supported: true}
-				}
-				ExpectApplied(ctx, env.Client, nodeClass)
-				instance.InstanceType = "m5.large"
-				awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
-					Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
-				})
+				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(true), LastTransitionTime: metav1.NewTime(fakeClock.Now())})
+				setInstance(ec2types.Instance{InstanceType: "m5.large"})
 				nodeClaim.Labels[corev1.LabelInstanceTypeStable] = "m5.large"
-				node := coretest.Node(coretest.NodeOptions{ProviderID: nodeClaim.Status.ProviderID})
-				node.Status.NodeInfo.KubeletVersion = fmt.Sprintf("v%s.0-eks-1234", awsEnv.VersionProvider.Get(ctx))
-				ExpectApplied(ctx, env.Client, node)
+				ExpectApplied(ctx, env.Client, coretest.Node(coretest.NodeOptions{ProviderID: nodeClaim.Status.ProviderID}))
 				nodeClaim.StatusConditions().SetTrueWithReason(karpv1.ConditionTypeDisruptionReason, string(karpv1.DisruptionReasonDrifted), string(karpv1.DisruptionReasonDrifted))
 				nodeClaim.Status.ImageID = fake.ImageID()
 			})
@@ -2058,23 +2108,30 @@ var _ = Describe("CloudProvider", func() {
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(1))
 			})
 			It("should fail the reboot without replacing the root volume when the drift can no longer be resolved in place", func() {
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = &v1.InPlaceUpgrade{Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable}
-				}
+				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(false), Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable, LastTransitionTime: metav1.NewTime(fakeClock.Now())})
+				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
+				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(0))
+			})
+			It("should fail the reboot without replacing the root volume when no EC2NodeClass AMI is compatible with the instance type", func() {
+				nodeClass.Status.AMIs = lo.Filter(nodeClass.Status.AMIs, func(ami v1.AMI, _ int) bool { return ami.ID == armAMIID })
 				ExpectApplied(ctx, env.Client, nodeClass)
 				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(0))
 			})
 			It("should retry the reboot when the drift re-check fails", func() {
-				for i := range nodeClass.Status.AMIs {
-					nodeClass.Status.AMIs[i].InPlaceUpgrade = nil
-				}
-				ExpectApplied(ctx, env.Client, nodeClass)
+				setInPlaceUpgrade(nil)
 				err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
 				Expect(err).To(HaveOccurred())
 				Expect(corecloudprovider.IsNodeRebootFailedError(err)).To(BeFalse())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
+			})
+			It("should wait for the running root volume replacement without starting another", func() {
+				storeTask(fake.ImageID(), ec2types.ReplaceRootVolumeTaskStateInProgress)
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
+				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(0))
 			})
 			It("should join the running root volume replacement when the reboot is retried", func() {
 				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
@@ -2135,7 +2192,7 @@ var _ = Describe("CloudProvider", func() {
 				{SubnetId: aws.String("test-subnet-2"), AvailabilityZone: aws.String("test-zone-1a"), AvailabilityZoneId: aws.String("tstz1-1a"), AvailableIpAddressCount: aws.Int32(100),
 					Tags: []ec2types.Tag{{Key: aws.String("Name"), Value: aws.String("test-subnet-2")}}},
 			}})
-			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.ZonalShiftProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
 			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 			pod := coretest.UnschedulablePod(coretest.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1a"}})
@@ -2152,7 +2209,7 @@ var _ = Describe("CloudProvider", func() {
 				{SubnetId: aws.String("test-subnet-2"), AvailabilityZone: aws.String("test-zone-1a"), AvailabilityZoneId: aws.String("tstz1-1a"), AvailableIpAddressCount: aws.Int32(11),
 					Tags: []ec2types.Tag{{Key: aws.String("Name"), Value: aws.String("test-subnet-2")}}},
 			}})
-			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.ZonalShiftProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
 				"maxPods": int32(1),
 			})
@@ -2201,7 +2258,7 @@ var _ = Describe("CloudProvider", func() {
 			})
 			nodeClass.Spec.SubnetSelectorTerms = []v1.SubnetSelectorTerm{{Tags: map[string]string{"Name": "test-subnet-1"}}}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.ZonalShiftProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 			podSubnet1 := coretest.UnschedulablePod()
 			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, podSubnet1)

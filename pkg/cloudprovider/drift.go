@@ -17,6 +17,8 @@ package cloudprovider
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/awslabs/operatorpkg/serrors"
@@ -30,6 +32,7 @@ import (
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	cloudproviderevents "github.com/aws/karpenter-provider-aws/pkg/cloudprovider/events"
+	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instance"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
@@ -45,6 +48,25 @@ const (
 	NodeClassDrift           cloudprovider.DriftReason = "NodeClassDrift"
 )
 
+// Reasons a NodeClaim's AMI drift replaces the node instead of its root volume, besides the AMI's own
+// status.amis[].inPlaceUpgrade reason. They are reported in events, not in status.
+const (
+	ReasonNoCompatibleAMI             = "NoCompatibleAMI"
+	ReasonInPlaceUpgradeUnknown       = "InPlaceUpgradeUnknown"
+	ReasonRootVolumeReplacementFailed = "RootVolumeReplacementFailed"
+	ReasonNodeNotFound                = "NodeNotFound"
+	ReasonInstanceNotRunning          = "InstanceNotRunning"
+	ReasonBareMetal                   = "BareMetal"
+	ReasonEnaSupport                  = "EnaSupport"
+	ReasonSriovNetSupport             = "SriovNetSupport"
+	ReasonTpmSupport                  = "TpmSupport"
+	ReasonBootMode                    = "BootMode"
+)
+
+// InPlaceUpgradeUnknownTimeout is how long AMI drift waits for an AMI's unknown in-place upgrade result before it
+// replaces the node, so a check that never completes delays a rollout instead of stalling it.
+const InPlaceUpgradeUnknownTimeout = 15 * time.Minute
+
 func (c *CloudProvider) driftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftStatus, error) {
 	reason, err := c.isNodeClassDrifted(ctx, nodeClaim, nodeClass)
 	if err != nil {
@@ -53,48 +75,72 @@ func (c *CloudProvider) driftStatus(ctx context.Context, nodeClaim *karpv1.NodeC
 	if reason == "" {
 		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
 	}
-	if reason != AMIDrift || nodeClass.AMIDriftPolicy() != v1.AMIDriftPolicyReplaceRootVolume {
+	if !options.FromContext(ctx).FeatureGates.RebootForDrift {
 		return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: reason}, nil
-	}
-	return c.amiDriftStatus(ctx, nodeClaim, nodeClass)
-}
-
-// amiDriftStatus resolves AMI drift by replacing the instance's root volume unless the instance's latest root volume
-// replacement failed or an in-place upgrade check fails, including the authorization check on the target AMI.
-func (c *CloudProvider) amiDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftStatus, error) {
-	reboot := cloudprovider.DriftStatus{Action: cloudprovider.Reboot, Reason: AMIDrift}
-	replace := cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: AMIDrift}
-	imageID, err := c.resolveAMI(ctx, nodeClaim, nodeClass)
-	if err != nil {
-		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, fmt.Errorf("calculating ami drift, %w", err)
 	}
 	task, err := c.latestRootVolumeReplacementTask(ctx, nodeClaim)
 	if err != nil {
 		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, err
 	}
-	switch {
-	case task == nil:
-	// Core keeps the drift as it is and commits no other disruption while the task runs. Answering Reboot instead could
-	// drain the node again once its reboot succeeds, since the new boot ID gives the next reboot a new operation ID.
-	case !task.Finished():
+	// Core keeps the drift as it is and commits no other disruption while the task runs, whatever drifted, so the
+	// instance is never terminated mid-swap. Answering Reboot instead could drain the node again once its reboot
+	// succeeds, since the new boot ID gives the next reboot a new operation ID.
+	if task != nil && !task.Finished() {
 		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, cloudprovider.NewDriftOperationInProgressError(
 			serrors.Wrap(fmt.Errorf("root volume replacement task is running"), "task-id", task.ID))
-	case task.Failed():
-		c.recorder.Publish(cloudproviderevents.NodeClaimInPlaceUpgradeUnsupported(nodeClaim, rootvolume.ReasonTaskFailed))
-		return replace, nil
-	// The instance already runs the AMI. status.imageID is updated once the task is observed.
-	case task.ImageID == imageID:
-		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
 	}
-	reason, err := c.unsupportedInPlaceUpgradeReason(ctx, nodeClaim, nodeClass, imageID)
+	if reason != AMIDrift || nodeClass.AMIDriftPolicy() != v1.AMIDriftPolicyReplaceRootVolume {
+		return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: reason}, nil
+	}
+	return c.amiDriftStatus(ctx, nodeClaim, nodeClass, task)
+}
+
+// amiDriftStatus resolves AMI drift by replacing the instance's root volume unless the instance's latest root volume
+// replacement failed or an in-place upgrade check fails, including the authorization check on the target AMI.
+func (c *CloudProvider) amiDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, task *rootvolume.Task) (cloudprovider.DriftStatus, error) {
+	imageID, err := c.resolveAMI(ctx, nodeClaim, nodeClass)
 	if err != nil {
-		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, err
+		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, fmt.Errorf("calculating ami drift, %w", err)
+	}
+	var reason string
+	switch {
+	case task != nil && task.Failed():
+		reason = ReasonRootVolumeReplacementFailed
+	// The instance already runs the AMI. status.imageID is updated once the task is observed.
+	case task != nil && task.ImageID == imageID:
+		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
+	// For example, the AMI selector no longer matches the instance type's architecture.
+	case imageID == "":
+		reason = ReasonNoCompatibleAMI
+	default:
+		if reason, err = c.unsupportedInPlaceUpgradeReason(ctx, nodeClaim, nodeClass, imageID); err != nil {
+			return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, err
+		}
 	}
 	if reason != "" {
 		c.recorder.Publish(cloudproviderevents.NodeClaimInPlaceUpgradeUnsupported(nodeClaim, reason))
-		return replace, nil
+		return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: AMIDrift}, nil
 	}
-	return reboot, nil
+	return cloudprovider.DriftStatus{Action: cloudprovider.Reboot, Reason: AMIDrift}, nil
+}
+
+// unsupportedInPlaceUpgradeReason returns the AMI-level or node-level check that keeps the NodeClaim from moving to the
+// AMI in place, or "" when every check passes. It returns an error while the AMI's result is unknown, for up to
+// InPlaceUpgradeUnknownTimeout.
+func (c *CloudProvider) unsupportedInPlaceUpgradeReason(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, imageID string) (string, error) {
+	ami, ok := lo.Find(nodeClass.Status.AMIs, func(ami v1.AMI) bool { return ami.ID == imageID })
+	if !ok || ami.InPlaceUpgrade == nil {
+		return "", serrors.Wrap(fmt.Errorf("in-place upgrade support for the ami isn't known yet"), "ami-id", imageID)
+	}
+	switch {
+	case ami.InPlaceUpgrade.Supported == nil && c.clk.Since(ami.InPlaceUpgrade.LastTransitionTime.Time) < InPlaceUpgradeUnknownTimeout:
+		return "", serrors.Wrap(fmt.Errorf("in-place upgrade support for the ami is unknown"), "ami-id", imageID)
+	case ami.InPlaceUpgrade.Supported == nil:
+		return ReasonInPlaceUpgradeUnknown, nil
+	case !*ami.InPlaceUpgrade.Supported:
+		return string(ami.InPlaceUpgrade.Reason), nil
+	}
+	return c.unsupportedNodeReason(ctx, nodeClaim, nodeClass, imageID)
 }
 
 // latestRootVolumeReplacementTask returns the instance's latest task. Only a reboot creates a task, so a NodeClaim that
@@ -114,33 +160,53 @@ func (c *CloudProvider) latestRootVolumeReplacementTask(ctx context.Context, nod
 	return task, nil
 }
 
-// unsupportedInPlaceUpgradeReason returns the AMI-level or node-level check that keeps the NodeClaim from moving to
-// the AMI in place, or "" when every check passes.
-func (c *CloudProvider) unsupportedInPlaceUpgradeReason(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, imageID string) (string, error) {
-	ami, ok := lo.Find(nodeClass.Status.AMIs, func(ami v1.AMI) bool { return ami.ID == imageID })
-	if !ok || ami.InPlaceUpgrade == nil {
-		return "", serrors.Wrap(fmt.Errorf("in-place upgrade support for the ami isn't known yet"), "ami-id", imageID)
-	}
-	if !ami.InPlaceUpgrade.Supported {
-		return string(ami.InPlaceUpgrade.Reason), nil
-	}
-	node, err := nodeclaimutils.NodeForNodeClaim(ctx, c.kubeClient, nodeClaim)
-	if err != nil && !nodeclaimutils.IsNodeNotFoundError(err) {
+// unsupportedNodeReason returns the node-level check the NodeClaim fails for a swap to the AMI, or "" when it passes
+// every check: the instance must be running and not bare metal, and the AMI must support the instance's ENA,
+// sriov-net, NitroTPM and boot mode settings. Like the other drift checks, it compares the running instance with the
+// EC2NodeClass. The AMI family and variant need no check here: a family change drifts the EC2NodeClass hash, and the
+// AMI for the node's instance type keeps its variant.
+func (c *CloudProvider) unsupportedNodeReason(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, imageID string) (string, error) {
+	if _, err := nodeclaimutils.NodeForNodeClaim(ctx, c.kubeClient, nodeClaim); err != nil {
+		if nodeclaimutils.IsNodeNotFoundError(err) {
+			return ReasonNodeNotFound, nil
+		}
 		return "", fmt.Errorf("getting node, %w", err)
 	}
 	instance, err := c.getInstance(ctx, nodeClaim.Status.ProviderID)
 	if err != nil {
 		return "", err
 	}
+	if instance.State != ec2types.InstanceStateNameRunning {
+		return ReasonInstanceNotRunning, nil
+	}
+	if strings.Contains(string(instance.Type), ".metal") {
+		return ReasonBareMetal, nil
+	}
 	amis, err := c.amiProvider.List(ctx, nodeClass)
 	if err != nil {
 		return "", fmt.Errorf("listing amis, %w", err)
 	}
-	image, ok := lo.Find(amis, func(ami amifamily.AMI) bool { return ami.AmiID == imageID })
+	ami, ok := lo.Find(amis, func(ami amifamily.AMI) bool { return ami.AmiID == imageID })
 	if !ok {
 		return "", serrors.Wrap(fmt.Errorf("ami not found"), "ami-id", imageID)
 	}
-	return c.rootVolumeProvider.UnsupportedNodeReason(ctx, node, instance, image), nil
+	return unsupportedAMIReason(instance, ami), nil
+}
+
+// unsupportedAMIReason returns the instance setting the AMI doesn't support, or "" when it supports all of them.
+func unsupportedAMIReason(instance *instance.Instance, ami amifamily.AMI) string {
+	switch {
+	case instance.EnaSupport && !ami.EnaSupport:
+		return ReasonEnaSupport
+	case instance.SriovNetSupport && !ami.SriovNetSupport:
+		return ReasonSriovNetSupport
+	case instance.TpmSupport && !ami.TpmSupport:
+		return ReasonTpmSupport
+	case (ami.BootMode == ec2types.BootModeValuesUefi || ami.BootMode == ec2types.BootModeValuesLegacyBios) &&
+		string(ami.BootMode) != string(instance.CurrentInstanceBootMode):
+		return ReasonBootMode
+	}
+	return ""
 }
 
 func (c *CloudProvider) isNodeClassDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftReason, error) {
@@ -149,7 +215,7 @@ func (c *CloudProvider) isNodeClassDrifted(ctx context.Context, nodeClaim *karpv
 		return drifted, nil
 	}
 	// AMI drift can only be resolved in place when it is the only drift, so it is checked last.
-	if nodeClass.AMIDriftPolicy() == v1.AMIDriftPolicyReplaceRootVolume {
+	if options.FromContext(ctx).FeatureGates.RebootForDrift && nodeClass.AMIDriftPolicy() == v1.AMIDriftPolicyReplaceRootVolume {
 		if drifted, err := c.isInstanceDrifted(ctx, nodeClaim, nodeClass); err != nil || drifted != "" {
 			return drifted, err
 		}

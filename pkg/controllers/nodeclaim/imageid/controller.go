@@ -68,7 +68,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *karpv1.NodeClaim)
 		log.FromContext(ctx).Error(err, "failed parsing instance id")
 		return reconcile.Result{}, nil
 	}
-	task, err := c.rootVolumeProvider.SyncLatestTask(ctx, id)
+	task, err := c.rootVolumeProvider.LatestTask(ctx, id)
 	if err != nil {
 		return reconcile.Result{}, err
 	}

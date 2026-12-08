@@ -1050,6 +1050,8 @@ spec:
   amiDriftPolicy: ReplaceRootVolume
 ```
 
+`ReplaceRootVolume` is alpha and takes effect only with the `RebootForDrift` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) enabled. With the gate disabled, Karpenter ignores `amiDriftPolicy` and replaces nodes drifted by their AMI.
+
 {{% alert title="Note" color="warning" %}}
 Replacing the root volume keeps the instance at the cost of a longer pod outage.
 When Karpenter replaces a node, it launches the replacement first, so evicted pods can start right away.
@@ -1061,15 +1063,18 @@ Karpenter replaces the root volume only when AMI drift is the node's only drift 
 - The controller is authorized to replace root volumes with the AMI (`Unauthorized`). Karpenter checks this for each AMI with dry runs against a running instance of the EC2NodeClass, and the AMI's `inPlaceUpgrade.message` names the denied call. A missing permission never blocks launches.
 - The AMI has no AWS Marketplace product codes (`ProductCodes`).
 - The account can create a volume from the AMI's root snapshot (`SnapshotNotReadable`). AMIs shared from another account need their snapshots shared too: launch permission on the AMI is not enough.
-- The node's kubelet runs the same Kubernetes minor version that the EC2NodeClass resolves AMIs for (`KubernetesVersionChanged`).
 - The instance is running (`InstanceNotRunning`).
 - The instance type isn't bare metal (`BareMetal`).
 - The AMI supports ENA when the instance has it enabled (`EnaSupport`).
 - The AMI supports enhanced networking with the Intel 82599 VF interface when the instance has it enabled (`SriovNetSupport`).
 - The AMI supports NitroTPM when the instance has it enabled (`TpmSupport`).
 - The AMI's boot mode matches the instance's current boot mode when the AMI sets it to `uefi` or `legacy-bios` (`BootMode`).
+- The EC2NodeClass resolves an AMI for the node's instance type (`NoCompatibleAMI`).
+- The AMI checks have a result (`InPlaceUpgradeUnknown`). While a check can't complete, for example when its dry run is throttled, Karpenter waits for a result for up to 15 minutes and then replaces the node.
 
 The AMI checks are reported in [`status.amis`]({{< ref "#statusamis" >}}) and run again every time Karpenter refreshes the EC2NodeClass AMIs.
+Karpenter doesn't check the Kubernetes version, since it can't always know an AMI's version before it boots, for example with custom AMIs.
+An AMI update to another Kubernetes minor version also replaces root volumes, so test that upgrade on non-production nodes first, or set `amiDriftPolicy: ReplaceInstance` for it.
 These checks cover the EC2 [requirements](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/replace-root.html) that Karpenter can verify ahead of time.
 The root volume keeps its encryption and KMS key, so encryption isn't checked.
 When EC2 rejects the root volume replacement, or the replacement fails, Karpenter replaces the node.
@@ -1979,7 +1984,8 @@ status:
 
 [`status.amis`]({{< ref "#statusamis" >}}) contains the resolved `id`, `name`, `requirements`, and the `deprecated` status of either the default AMIs for the [`spec.amiFamily`]({{< ref "#specamifamily" >}}) or the AMIs selected by the [`spec.amiSelectorTerms`]({{< ref "#specamiselectorterms" >}}) if this field is specified. The `deprecated` status will be shown for resolved AMIs that are deprecated.
 
-When [`spec.amiDriftPolicy`]({{< ref "#specamidriftpolicy" >}}) is `ReplaceRootVolume`, each AMI also reports `inPlaceUpgrade`: whether nodes can move to it by replacing their root volume, and the `reason` naming the check it failed when they can't, with a `message` for denied calls.
+When [`spec.amiDriftPolicy`]({{< ref "#specamidriftpolicy" >}}) is `ReplaceRootVolume` and the `RebootForDrift` feature gate is enabled, each AMI also reports `inPlaceUpgrade`: whether nodes can move to it by replacing their root volume, and the `reason` naming the check it failed when they can't, with a `message` for denied calls.
+`supported` is unset while a check can't complete, and `lastTransitionTime` records when the result last changed.
 
 ```yaml
 status:
@@ -1989,12 +1995,14 @@ status:
     requirements: [...]
     inPlaceUpgrade:
       supported: true
+      lastTransitionTime: "2026-12-01T10:00:00Z"
   - id: ami-0def
     name: custom-ami-arm64
     requirements: [...]
     inPlaceUpgrade:
       supported: false
       reason: SnapshotNotReadable
+      lastTransitionTime: "2026-12-01T10:00:00Z"
 ```
 
 #### Examples

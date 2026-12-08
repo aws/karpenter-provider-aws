@@ -232,6 +232,14 @@ var _ = Describe("Hash", func() {
 		updatedHash := nodeClass.Hash(testCABundle)
 		Expect(hash).To(Equal(updatedHash))
 	})
+	It("should not change hash when amiDriftPolicy is updated", func() {
+		nodeClass.Spec.AMIDriftPolicy = nil
+		hash := nodeClass.Hash(testCABundle)
+		nodeClass.Spec.AMIDriftPolicy = lo.ToPtr(v1.AMIDriftPolicyReplaceRootVolume)
+		Expect(nodeClass.Hash(testCABundle)).To(Equal(hash))
+		nodeClass.Spec.AMIDriftPolicy = lo.ToPtr(v1.AMIDriftPolicyReplaceInstance)
+		Expect(nodeClass.Hash(testCABundle)).To(Equal(hash))
+	})
 	It("should expect two EC2NodeClasses with the same spec to have the same hash", func() {
 		otherNodeClass := &v1.EC2NodeClass{
 			Spec: nodeClass.Spec,
