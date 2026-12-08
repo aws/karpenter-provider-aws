@@ -50,6 +50,7 @@ status:
       requirements: [...]
       inPlaceUpgrade:
         supported: true
+        lastTransitionTime: "2026-12-01T10:00:00Z"
     - id: ami-0def
       requirements: [...]
       inPlaceUpgrade:
@@ -64,6 +65,7 @@ status:
 ```
 
 An EC2NodeClass can resolve several AMIs (per architecture or variant), and each can pass or fail on its own, so the result lives on the AMI entry rather than in one EC2NodeClass condition.
+`lastTransitionTime` records when the result last changed, including when it became unknown (no `supported` value) because a check could not complete.
 
 An AMI cannot be swapped in place, and `reason` names the check, when:
 
@@ -72,7 +74,9 @@ An AMI cannot be swapped in place, and `reason` names the check, when:
 - `Unauthorized`: the controller isn't authorized to make a call a swap to this AMI needs, and `message` names the call (see [Authorization Check](#authorization-check)).
 
 Node-level checks run per NodeClaim and are not reported in `status.amis`, because they compare the AMI with the running instance. They cover every deterministic EC2 [requirement](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/replace-root.html), so a swap EC2 would reject never drains the node.
-The AMI family, variant and Kubernetes minor version must be unchanged, which also keeps the architecture and virtualization type EC2 requires, and the instance must be running and not bare metal.
+The AMI family and variant must be unchanged, which also keeps the architecture and virtualization type EC2 requires, and the instance must be running and not bare metal.
+The Kubernetes minor version is not checked: Karpenter can't always know an AMI's Kubernetes version before it boots, for example with custom AMIs.
+The user docs tell operators that an AMI update to another Kubernetes minor version is also swapped in place, so they should test that upgrade on non-production nodes first, or set `amiDriftPolicy: ReplaceInstance` for it.
 The node is also not swapped, and the event names the check, when:
 
 - `EnaSupport`: the instance has ENA enabled and the AMI does not support it.
@@ -134,7 +138,8 @@ When the `RebootForDrift` feature gate is enabled and `amiDriftPolicy` is `Repla
 A denied call sets the AMI's `inPlaceUpgrade` to `supported: false` with reason `Unauthorized` and a message naming the call.
 When the task is denied with tags but allowed without them, the message names the missing tag-on-create permission.
 AMI drift to that AMI then returns `Replace` and emits an event naming the reason, so it falls back to replacing the instance instead of stalling.
-While a dry run can't complete, for example when it is throttled, an AMI that passed the other gates has no `inPlaceUpgrade` result, so `GetDriftStatus` returns an error and retries, as for any result not computed yet.
+While a dry run can't complete, for example when it is throttled or keeps returning a server error, the AMI's result is unknown.
+`GetDriftStatus` returns an error and retries while the result has been unknown for less than 15 minutes (`lastTransitionTime`), then returns `Replace` and emits an event, so a check that never completes delays a rollout by at most 15 minutes instead of stalling it.
 With no running instance there is nothing to swap, so the AMI-level results stand until one runs.
 
 The check only writes `status.amis`, never an EC2NodeClass condition, so it never blocks validation or launches and only decides between in-place and replace.
@@ -234,6 +239,7 @@ Encrypted root volumes need the KMS permissions EC2 requires to detach them.
 ### Observability
 
 - `status.amis[].inPlaceUpgrade` for AMI-level eligibility, with the failed gate as `reason`, and for missing swap permissions, `Unauthorized` with the denied call in `message`.
+  `lastTransitionTime` shows how long a result has been unknown.
 - A NodeClaim event when AMI-only drift on a `ReplaceRootVolume` EC2NodeClass falls back to replacing the instance, naming the gate that failed (for example `SnapshotNotReadable`).
 - A counter of root volume replacement tasks by outcome (`succeeded`, `failed`, `failed-detached`), so operators can alert on failed swaps.
 - User docs tell operators to check for leaked root volumes after failed swaps, which the task counter's `failed` outcome signals.
@@ -301,6 +307,7 @@ A follow-up issue tracks it after the implementation merges.
   `GetDriftStatus` needs to know AMI is the only drift, so the AMI check moves after the others when `amiDriftPolicy` is `ReplaceRootVolume`.
 - **Target AMI.** The target is the `status.amis` entry whose requirements match the NodeClaim, the same choice a launch makes.
   While its `inPlaceUpgrade` result is not computed yet, `GetDriftStatus` returns an error and the node is retried on a later pass, so turning the policy on never races into replacements.
+  The AMI reconciler writes a new AMI's entry with an unknown result and its `lastTransitionTime`, so the same 15 minute bound applies; it requeues every 5 minutes, so a first result normally lands well within it.
 - **AMI-level gates.** Snapshot sharing and product codes can change outside Karpenter, so they are recomputed on every EC2NodeClass AMI status reconcile (the [AMI controller](https://github.com/aws/karpenter-provider-aws/blob/e9a7e995/pkg/controllers/nodeclass/ami.go#L97) requeues every 5 minutes).
   They are not checked again before each swap: if something changed outside Karpenter, EC2 rejects the task and the reboot fails.
 - **Task tags.** `CreateReplaceRootVolumeTask` sets `TagSpecifications` on the task with the same tags Karpenter puts on the instances it launches ([`GetTags`](https://github.com/aws/karpenter-provider-aws/blob/eba4e8a7/pkg/utils/utils.go#L100-L123): `kubernetes.io/cluster/<cluster>`, `eks:eks-cluster-name`, `karpenter.sh/nodepool`, `karpenter.k8s.aws/ec2nodeclass` and the EC2NodeClass `spec.tags`).
