@@ -39,7 +39,7 @@ var _ = Describe("CompatibilityTest", func() {
 			func(instanceType string, amiFamily string, expected bool) {
 				info := makeInstanceTypeInfo(instanceType, nil)
 				nc := newMockNodeClass(amiFamily, nil)
-				result := compatibility.IsCompatibleWithNodeClass(info, nc, nil)
+				result := compatibility.NewChecker(nc, nil).IsCompatible(info)
 				Expect(result).To(Equal(expected))
 			},
 			Entry("a1.medium w/ Custom AMI", "a1.medium", v1.AMIFamilyCustom, true),
@@ -55,7 +55,7 @@ var _ = Describe("CompatibilityTest", func() {
 			func(networkInterfaces []*v1.NetworkInterface, networkInfo *ec2types.NetworkInfo, expected bool) {
 				info := makeInstanceTypeInfo("", networkInfo)
 				nc := newMockNodeClass(v1.AMIFamilyAL2023, networkInterfaces)
-				result := compatibility.IsCompatibleWithNodeClass(info, nc, nil)
+				result := compatibility.NewChecker(nc, nil).IsCompatible(info)
 				Expect(result).To(Equal(expected))
 			},
 			Entry("compatible instance with EFA support and single EFA interface",
@@ -120,7 +120,7 @@ var _ = Describe("CompatibilityTest", func() {
 					SupportedStrategies: supportedStrategies,
 				}
 				nc := newMockNodeClass(v1.AMIFamilyAL2023, nil)
-				result := compatibility.IsCompatibleWithNodeClass(info, nc, pg)
+				result := compatibility.NewChecker(nc, pg).IsCompatible(info)
 				Expect(result).To(Equal(expected))
 			},
 			Entry("nil placement group", "m5.large",
@@ -155,7 +155,7 @@ var _ = Describe("CompatibilityTest", func() {
 				if nestedVirt != nil {
 					nc.cpuOptions = &v1.CPUOptions{NestedVirtualization: nestedVirt}
 				}
-				result := compatibility.IsCompatibleWithNodeClass(info, nc, nil)
+				result := compatibility.NewChecker(nc, nil).IsCompatible(info)
 				Expect(result).To(Equal(expected))
 			},
 			Entry("nil CPUOptions passes regardless of features", nil, nil, true),
@@ -172,7 +172,7 @@ var _ = Describe("CompatibilityTest", func() {
 				info.NitroEnclavesSupport = support
 				nc := newMockNodeClass(v1.AMIFamilyAL2023, nil)
 				nc.enclaveOptions = enclaveOptions
-				result := compatibility.IsCompatibleWithNodeClass(info, nc, nil)
+				result := compatibility.NewChecker(nc, nil).IsCompatible(info)
 				Expect(result).To(Equal(expected))
 			},
 			Entry("nil EnclaveOptions passes regardless of support", nil, ec2types.NitroEnclavesSupportUnsupported, true),
@@ -190,7 +190,7 @@ var _ = Describe("CompatibilityTest", func() {
 				info.Hypervisor = hypervisor
 				nc := newMockNodeClass(v1.AMIFamilyAL2023, nil)
 				nc.connectionTracking = connTrack
-				result := compatibility.IsCompatibleWithNodeClass(info, nc, nil)
+				result := compatibility.NewChecker(nc, nil).IsCompatible(info)
 				Expect(result).To(Equal(expected))
 			},
 			Entry("nitro instance with connection tracking", ec2types.InstanceTypeHypervisor("nitro"),

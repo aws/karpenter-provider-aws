@@ -599,10 +599,11 @@ func (p *DefaultProvider) FilterForNodeClass(ctx context.Context, its []*cloudpr
 	if nodeClass.PlacementGroupSelector() != nil {
 		pg, _ = p.placementGroupProvider.Get(ctx, nodeClass)
 	}
+	checker := compatibility.NewChecker(nodeClass, pg)
 	compatible := []*cloudprovider.InstanceType{}
 	for _, it := range its {
 		info, found := p.instanceTypesInfo[ec2types.InstanceType(it.Name)]
-		if found && compatibility.IsCompatibleWithNodeClass(info, nodeClass, pg) {
+		if found && checker.IsCompatible(info) {
 			compatible = append(compatible, it)
 		}
 	}
