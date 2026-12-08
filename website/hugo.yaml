@@ -109,7 +109,7 @@ params:
         url: "https://slack.k8s.io/"
         icon: fab fa-slack
         desc: "Chat with us on Slack in the #aws-provider channel"
-  latest_release_version: "1.15.3"
+  latest_release_version: "1.15.4"
   latest_k8s_version: "1.36"
   # Supported Long-Term Support (LTS) minors. Add a minor when it is designated LTS, before its first release is
   # tagged, and remove it at end of life. Read by hack/release/banners.sh to mark the GitHub releases of these minors,
