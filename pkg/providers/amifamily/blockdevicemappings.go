@@ -107,7 +107,7 @@ func validateVolumeSizeForType(volumeType *string, size resource.Quantity) error
 	}
 	gib := size.Value() / (1 << 30)
 	if gib < limits.min || gib > limits.max {
-		return fmt.Errorf("volume size of %d GiB is outside the %d-%d GiB range supported by %s volumes: %w", gib, limits.min, limits.max, vt, kubeletcel.ErrVolumeSizeOutOfRange)
+		return fmt.Errorf("volume size of %d GiB is outside the %d-%d GiB range supported by %s volumes: %w", gib, limits.min, limits.max, vt, kubeletcel.ErrInstanceTypeResolution)
 	}
 	return nil
 }

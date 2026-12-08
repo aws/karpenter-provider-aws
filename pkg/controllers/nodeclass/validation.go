@@ -280,34 +280,22 @@ func (v *Validation) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 		return reconcile.Result{RequeueAfter: requeueAfterTime}, nil
 	}
 
-	// Evaluate the kubelet CEL expressions against every known instance type. This catches per-instance-type evaluation failures
-	// (eval errors, negative results, int32 overflow) that the compile-only check above cannot, surfacing
-	// them on the status instead of silently misconfiguring nodes at resolution time.
-	if err := v.instanceTypeProvider.ValidateKubeletExpressions(ctx, nodeClass); err != nil {
-		// An empty instance-type cache is a transient readiness condition (e.g. before the first instance-type
-		// refresh completes), not a per-expression evaluation failure. Requeue instead of marking the NodeClass
-		// invalid with a TerminalError, which would leave a valid NodeClass stuck false with no requeue.
+	// Compile checks above reject invalid expressions. Catalog validation rejects configurations
+	// that cannot resolve all expressions for any known instance type.
+	if err := v.instanceTypeProvider.ValidateNodeClassExpressions(ctx, nodeClass); err != nil {
 		if errors.Is(err, instancetype.ErrInstanceTypesNotHydrated) {
 			return reconcile.Result{Requeue: true}, nil
 		}
-		nodeClass.StatusConditions(status.WithClock(v.clk)).SetFalse(
-			v1.ConditionTypeValidationSucceeded,
-			ConditionReasonKubeletExpressionEvalFailed,
-			err.Error(),
-		)
-		return reconcile.Result{}, reconcile.TerminalError(fmt.Errorf("evaluating kubelet expressions, %w", err))
-	}
-
-	if err := v.instanceTypeProvider.ValidateBlockDeviceMappingExpressions(ctx, nodeClass); err != nil {
-		if errors.Is(err, instancetype.ErrInstanceTypesNotHydrated) {
-			return reconcile.Result{Requeue: true}, nil
+		reason := ConditionReasonKubeletExpressionEvalFailed
+		if errors.Is(err, instancetype.ErrBlockDeviceMappingExpression) {
+			reason = ConditionReasonBlockDeviceMappingExpressionEvalFailed
 		}
 		nodeClass.StatusConditions(status.WithClock(v.clk)).SetFalse(
 			v1.ConditionTypeValidationSucceeded,
-			ConditionReasonBlockDeviceMappingExpressionEvalFailed,
+			reason,
 			err.Error(),
 		)
-		return reconcile.Result{}, reconcile.TerminalError(fmt.Errorf("evaluating CEL volumeSize expressions, %w", err))
+		return reconcile.Result{}, reconcile.TerminalError(fmt.Errorf("evaluating NodeClass CEL expressions, %w", err))
 	}
 
 	nodeClaim := &karpv1.NodeClaim{

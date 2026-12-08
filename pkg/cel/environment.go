@@ -15,7 +15,6 @@ limitations under the License.
 package cel
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -28,7 +27,6 @@ import (
 	"github.com/patrickmn/go-cache"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -248,7 +246,7 @@ func (c *CELEnvironment) EvaluateExpression(expression string, vars InstanceType
 	out, _, err := compiled.program.Eval(activation)
 	if err != nil {
 		return 0, serrors.Wrap(
-			fmt.Errorf("evaluating expression, %w", err),
+			fmt.Errorf("evaluating expression: %w: %w", ErrInstanceTypeResolution, err),
 			"expression", expression,
 			"instance-type", vars.InstanceType,
 		)
@@ -260,7 +258,7 @@ func (c *CELEnvironment) EvaluateExpression(expression string, vars InstanceType
 		// Reject non-finite doubles (+Inf, -Inf, NaN) — e.g. from double division by zero.
 		if math.IsInf(v, 0) || math.IsNaN(v) {
 			return 0, serrors.Wrap(
-				fmt.Errorf("expression returned a non-finite value"),
+				fmt.Errorf("expression returned a non-finite value: %w", ErrInstanceTypeResolution),
 				"expression", expression,
 				"instance-type", vars.InstanceType,
 				"value", v,
@@ -269,7 +267,7 @@ func (c *CELEnvironment) EvaluateExpression(expression string, vars InstanceType
 		return int64(v), nil
 	default:
 		return 0, serrors.Wrap(
-			fmt.Errorf("expression returned an unexpected type"),
+			fmt.Errorf("expression returned an unexpected type: %w", ErrInstanceTypeResolution),
 			"expression", expression,
 			"instance-type", vars.InstanceType,
 			"type", fmt.Sprintf("%T", out.Value()),
@@ -287,8 +285,9 @@ func (c *CELEnvironment) ValidateExpression(expression string) error {
 // of the static volumeSize pattern on BlockDevice (59000Gi).
 const MaxVolumeSizeGiB = 59000
 
-// ErrVolumeSizeOutOfRange marks a successfully evaluated expression whose result cannot be used as an EBS volume size.
-var ErrVolumeSizeOutOfRange = errors.New("volume size out of range")
+// ErrInstanceTypeResolution marks CEL evaluation or result validation failures for a specific
+// instance type. Compilation and input lookup failures do not carry this marker.
+var ErrInstanceTypeResolution = errors.New("instance type CEL resolution failed")
 
 // ResolveVolumeSize evaluates a volumeSize CEL expression against the given instance type variables, returning the
 // volume size in whole GiB. The expression's number is GiB, the unit EBS volume sizes are expressed in, so
@@ -302,7 +301,7 @@ func (c *CELEnvironment) ResolveVolumeSize(expression string, vars InstanceTypeV
 	}
 	if result < 1 {
 		return resource.Quantity{}, serrors.Wrap(
-			fmt.Errorf("volume size expression evaluated to a value below 1 GiB: %w", ErrVolumeSizeOutOfRange),
+			fmt.Errorf("volume size expression evaluated to a value below 1 GiB: %w", ErrInstanceTypeResolution),
 			"expression", expression,
 			"instance-type", vars.InstanceType,
 			"result", result,
@@ -310,7 +309,7 @@ func (c *CELEnvironment) ResolveVolumeSize(expression string, vars InstanceTypeV
 	}
 	if result > MaxVolumeSizeGiB {
 		return resource.Quantity{}, serrors.Wrap(
-			fmt.Errorf("volume size expression evaluated to a value above %d GiB: %w", MaxVolumeSizeGiB, ErrVolumeSizeOutOfRange),
+			fmt.Errorf("volume size expression evaluated to a value above %d GiB: %w", MaxVolumeSizeGiB, ErrInstanceTypeResolution),
 			"expression", expression,
 			"instance-type", vars.InstanceType,
 			"result", result,
@@ -322,15 +321,14 @@ func (c *CELEnvironment) ResolveVolumeSize(expression string, vars InstanceTypeV
 // ResolveResourceMap evaluates the CEL expressions in a kubelet resource map (kubeReserved or
 // systemReserved). Values that already parse as valid Kubernetes resource quantities are passed
 // through unchanged; values that don't are evaluated as CEL expressions and replaced with their
-// integer result. Entries whose expression fails to evaluate or yields a negative value are
-// dropped (and logged).
+// integer result. An invalid result fails resolution for the instance type.
 //
 // varsFn is called at most once, and only when the map actually contains an expression, so callers
 // can defer expensive variable construction. If varsFn returns an error (e.g. the instance type's
 // inputs couldn't be resolved), it is returned to the caller so the failure can be surfaced up the
 // call chain. This is the single evaluation path shared by both the scheduler (reserved-capacity overhead)
 // and the launch template resolver so that identical inputs always produce identical results.
-func (c *CELEnvironment) ResolveResourceMap(ctx context.Context, resourceMap map[string]string, varsFn func() (InstanceTypeVars, error)) (map[string]string, error) {
+func (c *CELEnvironment) ResolveResourceMap(resourceMap map[string]string, varsFn func() (InstanceTypeVars, error)) (map[string]string, error) {
 	if len(resourceMap) == 0 {
 		return resourceMap, nil
 	}
@@ -351,26 +349,16 @@ func (c *CELEnvironment) ResolveResourceMap(ctx context.Context, resourceMap map
 		}
 		result, err := c.EvaluateExpression(v, vars)
 		if err != nil {
-			log.FromContext(ctx).WithValues(
-				"key", k,
-				"expression", v,
-				"instance-type", vars.InstanceType,
-				"vcpus", vars.VCPUs,
-				"memory-mib", vars.MemoryMiB,
-				"default-enis", vars.DefaultENIs,
-				"ips-per-eni", vars.IPsPerENI,
-				"max-pods", vars.MaxPods,
-			).Error(err, "failed to evaluate kubelet resource expression")
-			continue
+			return nil, serrors.Wrap(err, "key", k, "expression", v, "instance-type", vars.InstanceType)
 		}
 		if result < 0 {
-			log.FromContext(ctx).WithValues(
+			return nil, serrors.Wrap(
+				fmt.Errorf("kubelet resource expression evaluated to a negative value: %w", ErrInstanceTypeResolution),
 				"key", k,
 				"expression", v,
 				"instance-type", vars.InstanceType,
 				"result", result,
-			).Error(fmt.Errorf("result is negative"), "kubelet resource expression evaluated to an invalid value")
-			continue
+			)
 		}
 		resolved[k] = formatResourceResult(k, result)
 	}
