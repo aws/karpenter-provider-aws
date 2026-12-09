@@ -133,7 +133,8 @@ When the `RebootForDrift` feature gate is enabled and `amiDriftPolicy` is `Repla
 
 - `CreateReplaceRootVolumeTask` with `DryRun=true`, the task tags and the AMI, against a running instance of a NodeClaim on the EC2NodeClass.
   The instance is needed because the IAM statement is scoped by the instance's tags, and each AMI is checked because operators can narrow the image statement, for example with `ec2:Owner`.
-- `DescribeReplaceRootVolumeTasks` and `DescribeSnapshots` with `DryRun=true`.
+- `DescribeReplaceRootVolumeTasks` with `DryRun=true`.
+  `DescribeSnapshots` runs for real, because it is also the snapshot gate, and a denied call counts the same way.
 
 A denied call sets the AMI's `inPlaceUpgrade` to `supported: false` with reason `Unauthorized` and a message naming the call.
 When the task is denied with tags but allowed without them, the message names the missing tag-on-create permission.
@@ -143,7 +144,8 @@ While a dry run can't complete, for example when it is throttled or keeps return
 With no running instance there is nothing to swap, so the AMI-level results stand until one runs.
 
 The check only writes `status.amis`, never an EC2NodeClass condition, so it never blocks validation or launches and only decides between in-place and replace.
-Results are cached per AMI, like the validation controller's dry runs, and `--disable-dry-run` skips the check.
+Dry run results are cached per AMI, like the validation controller's dry runs.
+`--disable-dry-run` skips the dry runs, and the AMI-level gates still run.
 
 ### IAM
 
@@ -307,12 +309,15 @@ A follow-up issue tracks it after the implementation merges.
   `GetDriftStatus` needs to know AMI is the only drift, so the AMI check moves after the others when `amiDriftPolicy` is `ReplaceRootVolume`.
 - **Target AMI.** The target is the `status.amis` entry whose requirements match the NodeClaim, the same choice a launch makes.
   While its `inPlaceUpgrade` result is not computed yet, `GetDriftStatus` returns an error and the node is retried on a later pass, so turning the policy on never races into replacements.
-  The AMI reconciler writes a new AMI's entry with an unknown result and its `lastTransitionTime`, so the same 15 minute bound applies; it requeues every 5 minutes, so a first result normally lands well within it.
-- **AMI-level gates.** Snapshot sharing and product codes can change outside Karpenter, so they are recomputed on every EC2NodeClass AMI status reconcile (the [AMI controller](https://github.com/aws/karpenter-provider-aws/blob/e9a7e995/pkg/controllers/nodeclass/ami.go#L97) requeues every 5 minutes).
+  The AMI reconciler only carries each AMI's existing result over by AMI ID.
+  The in-place upgrade sub-reconciler runs after it and writes a new AMI's result, unknown with its `lastTransitionTime` while a check can't complete, so the same 15 minute bound applies.
+  It retries a check that couldn't complete after 1 minute and otherwise requeues every 5 minutes, so a first result normally lands well within it.
+- **AMI-level gates.** Snapshot sharing and product codes can change outside Karpenter, so the in-place upgrade sub-reconciler recomputes them every 5 minutes, the same interval as the [AMI controller](https://github.com/aws/karpenter-provider-aws/blob/e9a7e995/pkg/controllers/nodeclass/ami.go#L97).
   They are not checked again before each swap: if something changed outside Karpenter, EC2 rejects the task and the reboot fails.
 - **Task tags.** `CreateReplaceRootVolumeTask` sets `TagSpecifications` on the task with the same tags Karpenter puts on the instances it launches ([`GetTags`](https://github.com/aws/karpenter-provider-aws/blob/eba4e8a7/pkg/utils/utils.go#L100-L123): `kubernetes.io/cluster/<cluster>`, `eks:eks-cluster-name`, `karpenter.sh/nodepool`, `karpenter.k8s.aws/ec2nodeclass` and the EC2NodeClass `spec.tags`).
   Task lookups only count tasks that carry this cluster's tags, so a task an operator created by hand never decides a drift answer.
-- **Batched task lookups.** One `DescribeReplaceRootVolumeTasks` call covers every instance whose NodeClaim has a `Rebooting` condition, with all their IDs in the `instance-id` filter, and the latest task per instance is cached for steps 3 and 4.
+- **Batched task lookups.** Each lookup names one instance, and a batcher merges the lookups that arrive together (up to 200 instances) into one paged `DescribeReplaceRootVolumeTasks` call with all their IDs in the `instance-id` filter.
+  The latest task per instance is cached for steps 3 and 4, and an unfinished one is described again at most every 15 seconds.
   `instance-id` is the only filter the [API](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeReplaceRootVolumeTasks.html) takes, so the cluster tag check runs on the returned tasks, and the call pages at up to 50 tasks.
   A NodeClaim without a `Rebooting` condition has never had a Karpenter task, so it needs no lookup.
   `UnauthorizedOperation` from the call counts as no tasks: repair also reboots nodes, and an account that reboots unhealthy nodes may not have the permission.
