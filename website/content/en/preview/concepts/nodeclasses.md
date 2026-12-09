@@ -1075,6 +1075,8 @@ Karpenter replaces the root volume only when AMI drift is the node's only drift 
 The AMI checks are reported in [`status.amis`]({{< ref "#statusamis" >}}) and run again every time Karpenter refreshes the EC2NodeClass AMIs.
 Karpenter doesn't check the Kubernetes version, since it can't always know an AMI's version before it boots, for example with custom AMIs.
 An AMI update to another Kubernetes minor version also replaces root volumes, so test that upgrade on non-production nodes first, or set `amiDriftPolicy: ReplaceInstance` for it.
+The instance keeps the secondary IPs the VPC CNI assigned to pods, so a custom AMI must not add them to the host when it boots, for example by setting cloud-init's `apply_full_imds_network_config: false`.
+Otherwise the node becomes `Ready`, but pods that use pod networking can't reach the network.
 These checks cover the EC2 [requirements](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/replace-root.html) that Karpenter can verify ahead of time.
 The root volume keeps its encryption and KMS key, so encryption isn't checked.
 When EC2 rejects the root volume replacement, or the replacement fails, Karpenter replaces the node.
