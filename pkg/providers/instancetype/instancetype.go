@@ -56,6 +56,7 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/subnet"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
@@ -114,6 +115,7 @@ type DefaultProvider struct {
 	placementGroupProvider placementgroup.Provider
 	offeringProvider       *offering.DefaultProvider
 	celEnv                 *kubeletcel.CELEnvironment
+	recorder               events.Recorder
 }
 
 func NewDefaultProvider(
@@ -130,6 +132,7 @@ func NewDefaultProvider(
 	zonalshiftProvider arczonalshift.Provider,
 	kubeClient client.Client,
 	celEnv *kubeletcel.CELEnvironment,
+	recorder events.Recorder,
 	additionalResolvers ...offering.OfferingResolver,
 ) *DefaultProvider {
 	p := &DefaultProvider{
@@ -143,6 +146,7 @@ func NewDefaultProvider(
 		cm:                      pretty.NewChangeMonitor(),
 		placementGroupProvider:  placementGroupProvider,
 		celEnv:                  celEnv,
+		recorder:                recorder,
 		offeringProvider: offering.NewDefaultProvider(
 			pricingProvider,
 			capacityReservationProvider,
@@ -241,11 +245,17 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 		}
 		instanceTypes = append(instanceTypes, it)
 	}
+	if excluded > 0 {
+		p.recorder.Publish(events.Event{
+			InvolvedObject: nodeClass,
+			Type:           corev1.EventTypeWarning,
+			Reason:         "InstanceTypeCELResolutionFailed",
+			Message:        fmt.Sprintf("Excluded %d instance type(s) after NodeClass CEL resolution failures: %v", excluded, resolutionErr),
+			DedupeValues:   []string{string(nodeClass.GetUID())},
+		})
+	}
 	if len(instanceTypes) == 0 && resolutionErr != nil {
 		return nil, resolutionErr
-	}
-	if excluded > 0 {
-		log.FromContext(ctx).V(1).Info("excluded instance types with NodeClass CEL resolution failures", "count", excluded, "example", resolutionErr.Error())
 	}
 	return instanceTypes, nil
 }

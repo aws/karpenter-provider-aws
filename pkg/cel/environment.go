@@ -49,6 +49,10 @@ const (
 	memoryRoundingMiB     = 16
 )
 
+// ErrInstanceTypeResolution marks CEL evaluation or result validation failures for a specific
+// instance type. Compilation and input lookup failures do not carry this marker.
+var ErrInstanceTypeResolution = errors.New("instance type CEL resolution failed")
+
 // InstanceTypeVars holds the variables available to CEL expressions for kubelet configuration.
 type InstanceTypeVars struct {
 	VCPUs        int64
@@ -285,10 +289,6 @@ func (c *CELEnvironment) ValidateExpression(expression string) error {
 // of the static volumeSize pattern on BlockDevice (59000Gi).
 const MaxVolumeSizeGiB = 59000
 
-// ErrInstanceTypeResolution marks CEL evaluation or result validation failures for a specific
-// instance type. Compilation and input lookup failures do not carry this marker.
-var ErrInstanceTypeResolution = errors.New("instance type CEL resolution failed")
-
 // ResolveVolumeSize evaluates a volumeSize CEL expression against the given instance type variables, returning the
 // volume size in whole GiB. The expression's number is GiB, the unit EBS volume sizes are expressed in, so
 // "vcpus * 10" on a 16 vCPU instance is 160Gi. Results below 1 are rejected since EBS can't create an empty
@@ -349,7 +349,7 @@ func (c *CELEnvironment) ResolveResourceMap(resourceMap map[string]string, varsF
 		}
 		result, err := c.EvaluateExpression(v, vars)
 		if err != nil {
-			return nil, serrors.Wrap(err, "key", k, "expression", v, "instance-type", vars.InstanceType)
+			return nil, serrors.Wrap(err, "key", k)
 		}
 		if result < 0 {
 			return nil, serrors.Wrap(

@@ -580,6 +580,33 @@ var _ = Describe("CloudProvider", func() {
 			Expect(evaluate(corev1.NodeDiskPressure, corev1.ConditionTrue, "", time.Hour).Action).To(BeEmpty())
 		})
 	})
+	It("should keep an existing instance visible when its NodeClass CEL cannot resolve its instance type", func() {
+		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+			FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+		}))
+		nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
+			"maxPods": "vcpus - vcpus - 1",
+		})
+		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+		instance := test.EC2Instance(ec2types.Instance{
+			Tags: []ec2types.Tag{
+				{Key: aws.String(v1.NodePoolTagKey), Value: aws.String(nodePool.Name)},
+				{Key: aws.String(v1.NodeClassTagKey), Value: aws.String(nodeClass.Name)},
+			},
+		})
+		awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
+			Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
+		})
+		providerID := fake.ProviderID(aws.ToString(instance.InstanceId))
+		nodeClaims, err := cloudProvider.List(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nodeClaims).To(HaveLen(1))
+		Expect(nodeClaims[0].Status.ProviderID).To(Equal(providerID))
+
+		nodeClaim, err := cloudProvider.Get(ctx, providerID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nodeClaim.Status.ProviderID).To(Equal(providerID))
+	})
 	Context("Reboot", func() {
 		It("should reboot the instance via ec2:RebootInstances", func() {
 			instance := test.EC2Instance()
