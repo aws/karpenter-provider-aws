@@ -56,7 +56,6 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/subnet"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
@@ -82,6 +81,7 @@ type NodeClass interface {
 type Provider interface {
 	Get(context.Context, NodeClass, ec2types.InstanceType) (*cloudprovider.InstanceType, error)
 	List(context.Context, NodeClass) ([]*cloudprovider.InstanceType, error)
+	ListWithCELWarning(context.Context, NodeClass) ([]*cloudprovider.InstanceType, string, error)
 	FilterForNodeClass(context.Context, []*cloudprovider.InstanceType, NodeClass) []*cloudprovider.InstanceType
 	// ValidateNodeClassExpressions requires at least one known instance type to resolve all CEL expressions.
 	ValidateNodeClassExpressions(context.Context, NodeClass) error
@@ -115,7 +115,6 @@ type DefaultProvider struct {
 	placementGroupProvider placementgroup.Provider
 	offeringProvider       *offering.DefaultProvider
 	celEnv                 *kubeletcel.CELEnvironment
-	recorder               events.Recorder
 }
 
 func NewDefaultProvider(
@@ -132,7 +131,6 @@ func NewDefaultProvider(
 	zonalshiftProvider arczonalshift.Provider,
 	kubeClient client.Client,
 	celEnv *kubeletcel.CELEnvironment,
-	recorder events.Recorder,
 	additionalResolvers ...offering.OfferingResolver,
 ) *DefaultProvider {
 	p := &DefaultProvider{
@@ -146,7 +144,6 @@ func NewDefaultProvider(
 		cm:                      pretty.NewChangeMonitor(),
 		placementGroupProvider:  placementGroupProvider,
 		celEnv:                  celEnv,
-		recorder:                recorder,
 		offeringProvider: offering.NewDefaultProvider(
 			pricingProvider,
 			capacityReservationProvider,
@@ -161,29 +158,42 @@ func NewDefaultProvider(
 	return p
 }
 
-//nolint:gocyclo
+type instanceTypeList struct {
+	types      []*cloudprovider.InstanceType
+	celWarning string
+}
+
 func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, error) {
+	instanceTypes, _, err := p.ListWithCELWarning(ctx, nodeClass)
+	return instanceTypes, err
+}
+
+// ListWithCELWarning returns a warning message if CEL evaluation excluded instance types, even if none remain.
+// The warning travels with the cached list so every NodePool sharing the result can report it.
+//
+//nolint:gocyclo
+func (p *DefaultProvider) ListWithCELWarning(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, string, error) {
 	p.muInstanceTypesInfo.RLock()
 	p.muInstanceTypesOfferings.RLock()
 	defer p.muInstanceTypesInfo.RUnlock()
 	defer p.muInstanceTypesOfferings.RUnlock()
 
 	if len(p.instanceTypesInfo) == 0 {
-		return nil, fmt.Errorf("no instance types found")
+		return nil, "", fmt.Errorf("no instance types found")
 	}
 	if len(p.instanceTypesOfferings) == 0 {
-		return nil, fmt.Errorf("no instance types offerings found")
+		return nil, "", fmt.Errorf("no instance types offerings found")
 	}
 	if len(nodeClass.ZoneInfo()) == 0 {
-		return nil, fmt.Errorf("no subnets found")
+		return nil, "", fmt.Errorf("no subnets found")
 	}
 
 	key := p.cacheKey(nodeClass)
-	var instanceTypes []*cloudprovider.InstanceType
+	var result instanceTypeList
 	if item, ok := p.instanceTypesCache.Get(key); ok {
 		// Ensure what's returned from this function is a shallow-copy of the slice (not a deep-copy of the data itself)
 		// so that modifications to the ordering of the data don't affect the original
-		instanceTypes = item.([]*cloudprovider.InstanceType)
+		result = item.(instanceTypeList)
 	} else {
 		item, err, _ := p.instanceTypesGroup.Do(key, func() (any, error) {
 			// Another caller may have populated the cache while we were waiting to start the build
@@ -191,17 +201,16 @@ func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*clo
 				return item, nil
 			}
 			// The build runs on behalf of every caller sharing this key, so it shouldn't be canceled with the first one
-			its, err := p.buildInstanceTypes(context.WithoutCancel(ctx), nodeClass)
-			if err != nil {
-				return nil, err
+			result, err := p.buildInstanceTypes(context.WithoutCancel(ctx), nodeClass)
+			if err == nil {
+				p.instanceTypesCache.SetDefault(key, result)
 			}
-			p.instanceTypesCache.SetDefault(key, its)
-			return its, nil
+			return result, err
 		})
+		result = item.(instanceTypeList)
 		if err != nil {
-			return nil, err
+			return nil, result.celWarning, err
 		}
-		instanceTypes = item.([]*cloudprovider.InstanceType)
 	}
 	// Offerings aren't cached along with the rest of the instance type info because reserved offerings need to have up to
 	// date capacity information. Rather than incurring a cache miss each time an instance is launched into a reserved
@@ -209,19 +218,19 @@ func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*clo
 	// spot offerings are still cached - only reserved offerings are generated each time.
 	return p.offeringProvider.InjectOfferings(
 		ctx,
-		instanceTypes,
+		result.types,
 		p.instanceTypesInfo,
 		nodeClass,
 		p.allZones,
-	), nil
+	), result.celWarning, nil
 }
 
 // buildInstanceTypes resolves every known instance type for the NodeClass. Callers must hold the instance type info
 // and offerings read locks.
-func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, error) {
+func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass NodeClass) (instanceTypeList, error) {
 	parsedKubelet, err := parseKubeletConfig(nodeClass)
 	if err != nil {
-		return nil, err
+		return instanceTypeList{}, err
 	}
 	// Per-instance-type CEL failures exclude that type. Other resolver errors remain fatal.
 	instanceTypes := make([]*cloudprovider.InstanceType, 0, len(p.instanceTypesInfo))
@@ -237,7 +246,7 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return instanceTypeList{}, err
 		}
 		// A nil instance type with no error is the Resolver declining to offer this one; skip it.
 		if it == nil {
@@ -245,19 +254,14 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 		}
 		instanceTypes = append(instanceTypes, it)
 	}
+	result := instanceTypeList{types: instanceTypes}
 	if excluded > 0 {
-		p.recorder.Publish(events.Event{
-			InvolvedObject: nodeClass,
-			Type:           corev1.EventTypeWarning,
-			Reason:         "InstanceTypeCELResolutionFailed",
-			Message:        fmt.Sprintf("Excluded %d instance type(s) after NodeClass CEL resolution failures: %v", excluded, resolutionErr),
-			DedupeValues:   []string{string(nodeClass.GetUID())},
-		})
+		result.celWarning = fmt.Sprintf("Excluded %d instance type(s) after NodeClass CEL resolution failures: %v", excluded, resolutionErr)
 	}
 	if len(instanceTypes) == 0 && resolutionErr != nil {
-		return nil, resolutionErr
+		return result, resolutionErr
 	}
-	return instanceTypes, nil
+	return result, nil
 }
 
 func (p *DefaultProvider) Get(ctx context.Context, nodeClass NodeClass, name ec2types.InstanceType) (*cloudprovider.InstanceType, error) {
@@ -277,7 +281,7 @@ func (p *DefaultProvider) Get(ctx context.Context, nodeClass NodeClass, name ec2
 	}
 	var instanceType *cloudprovider.InstanceType
 	if item, ok := p.instanceTypesCache.Get(p.cacheKey(nodeClass)); ok {
-		instanceType, _ = lo.Find(item.([]*cloudprovider.InstanceType), func(i *cloudprovider.InstanceType) bool {
+		instanceType, _ = lo.Find(item.(instanceTypeList).types, func(i *cloudprovider.InstanceType) bool {
 			return ec2types.InstanceType(i.Name) == name
 		})
 	}

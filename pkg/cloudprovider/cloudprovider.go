@@ -247,7 +247,10 @@ func (c *CloudProvider) GetInstanceTypes(ctx context.Context, nodePool *karpv1.N
 		return nil, fmt.Errorf("resolving nodeclass, %w", err)
 	}
 	// TODO, break this coupling
-	instanceTypes, err := c.instanceTypeProvider.List(ctx, nodeClass)
+	instanceTypes, warning, err := c.instanceTypeProvider.ListWithCELWarning(ctx, nodeClass)
+	if warning != "" {
+		c.recorder.Publish(cloudproviderevents.NodePoolInstanceTypeCELResolutionFailed(nodePool, warning))
+	}
 	if err != nil {
 		return nil, err
 	}

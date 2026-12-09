@@ -1041,7 +1041,6 @@ var _ = Describe("InstanceTypeProvider", func() {
 				awsEnv.ZonalShiftProvider,
 				env.Client,
 				awsEnv.CELEnvironment,
-				awsEnv.EventRecorder,
 			)
 			Expect(provider.UpdateInstanceTypes(ctx)).To(Succeed())
 			Expect(provider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
@@ -3831,7 +3830,6 @@ var _ = Describe("InstanceTypeProvider", func() {
 				awsEnv.ZonalShiftProvider,
 				env.Client,
 				awsEnv.CELEnvironment,
-				awsEnv.EventRecorder,
 				resolver,
 			)
 			Expect(provider.UpdateInstanceTypes(ctx)).To(Succeed())
@@ -3962,7 +3960,6 @@ var _ = Describe("InstanceTypeProvider", func() {
 					awsEnv.ZonalShiftProvider,
 					env.Client,
 					awsEnv.CELEnvironment,
-					awsEnv.EventRecorder,
 				)
 			}
 		})
@@ -4051,10 +4048,8 @@ var _ = Describe("InstanceTypeProvider", func() {
 				Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
 				Expect(awsEnv.InstanceTypesProvider.ValidateNodeClassExpressions(ctx, nodeClass)).To(Succeed())
 
-				warnings := awsEnv.EventRecorder.Calls("InstanceTypeCELResolutionFailed")
 				instanceTypes, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(awsEnv.EventRecorder.Calls("InstanceTypeCELResolutionFailed")).To(Equal(warnings + 1))
 				names := lo.Map(instanceTypes, func(it *corecloudprovider.InstanceType, _ int) string { return it.Name })
 				Expect(names).To(ContainElement("m5.large"))
 				Expect(names).NotTo(ContainElement("p5.48xlarge"))
@@ -4448,7 +4443,6 @@ func newProviderWithResolver(resolver instancetype.Resolver) *instancetype.Defau
 		awsEnv.ZonalShiftProvider,
 		env.Client,
 		awsEnv.CELEnvironment,
-		awsEnv.EventRecorder,
 	)
 }
 

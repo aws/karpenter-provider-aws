@@ -342,6 +342,39 @@ var _ = Describe("CloudProvider", func() {
 		Expect(ok).To(BeTrue())
 		Expect(v).To(Equal(v1.EC2NodeClassHashVersion))
 	})
+	It("should warn each NodePool when a shared NodeClass excludes instance types due to CEL", func() {
+		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+			FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+		}))
+		nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
+			"maxPods": "vcpus == 192 ? -1 : 20",
+		})
+		secondNodePool := nodePool.DeepCopy()
+		secondNodePool.Name += "-shared"
+		ExpectApplied(ctx, env.Client, nodeClass, nodePool, secondNodePool)
+
+		eventRecorder := coretest.NewEventRecorder()
+		provider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, eventRecorder, env.Client, awsEnv.AMIProvider,
+			awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
+			testCABundle)
+		for _, pool := range []*karpv1.NodePool{nodePool, secondNodePool} {
+			instanceTypes, err := provider.GetInstanceTypes(ctx, pool)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(instanceTypes).NotTo(BeEmpty())
+			Expect(lo.ContainsBy(instanceTypes, func(it *corecloudprovider.InstanceType) bool {
+				return it.Name == "p5.48xlarge"
+			})).To(BeFalse())
+		}
+		warnings := eventRecorder.Events()
+		Expect(warnings).To(HaveLen(2))
+		for i, pool := range []*karpv1.NodePool{nodePool, secondNodePool} {
+			Expect(warnings[i].InvolvedObject).To(Equal(pool))
+			Expect(warnings[i].Type).To(Equal(corev1.EventTypeWarning))
+			Expect(warnings[i].Reason).To(Equal("InstanceTypeCELResolutionFailed"))
+			Expect(warnings[i].Message).To(ContainSubstring("resolving maxPods"))
+			Expect(warnings[i].DedupeValues).To(Equal([]string{string(pool.UID)}))
+		}
+	})
 	Context("Likely Incorrect Requirements", func() {
 		var eventRecorder *coretest.EventRecorder
 		var provider *cloudprovider.CloudProvider

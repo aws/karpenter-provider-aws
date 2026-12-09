@@ -483,7 +483,7 @@ Expressions are validated on the EC2NodeClass and surfaced on the `ValidationSuc
 1. **Compile-time**, per expression: the expression must parse, type-check against the available variables, and return an int or double. Failures set reason `KubeletExpressionInvalid`.
 2. **Evaluation-time**, per known instance type: all configured expressions must evaluate successfully and produce usable values on the same type. Kubelet values must be non-negative, and `maxPods` must fit in int32. [Volume sizes](#sizing-volumes-per-instance-type-with-cel) must be within the range supported by the EBS volume type.
 
-Karpenter excludes instance types that fail evaluation or produce an unusable value and emits an `InstanceTypeCELResolutionFailed` Warning event on the EC2NodeClass when it finds exclusions while building the instance-type list. Provisioning can continue on eligible types that satisfy every expression and the NodePool's scheduling requirements. If no known instance type satisfies every configured expression, the NodeClass fails validation, becomes `NotReady`, and launches no nodes.
+Karpenter excludes instance types that fail evaluation or produce an unusable value and emits an `InstanceTypeCELResolutionFailed` Warning event on the NodePool when its EC2NodeClass expressions exclude instance types during instance-type resolution. Provisioning can continue on eligible types that satisfy every expression and the NodePool's scheduling requirements. If no known instance type satisfies every configured expression, the NodeClass fails validation, becomes `NotReady`, and launches no nodes.
 
 Test your expressions against your target instance types before applying them to a live cluster.
 
