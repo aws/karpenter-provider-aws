@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
@@ -85,6 +86,7 @@ type DefaultProvider struct {
 	overlayPricesMu                sync.RWMutex
 	overlayPricesExpiry            time.Time
 	resolvers                      []OfferingResolver
+	recorder                       events.Recorder
 }
 
 func NewDefaultProvider(
@@ -150,6 +152,7 @@ func (p *DefaultProvider) InjectOfferings(
 	shiftedZones := p.zonalshiftProvider.ShiftedZones()
 
 	zoneInfo := nodeClass.ZoneInfo()
+	p.publishSubnetsExhausted(nodeClass, zoneInfo)
 	rc := &ResolveContext{
 		ZoneInfo:        zoneInfo,
 		cacheKeyBuilder: newCacheKeyBuilder(nodeClass, zoneInfo, shiftedZones, pg),
@@ -253,4 +256,17 @@ func (p *DefaultProvider) ResetOverlayPrices() {
 	defer p.overlayPricesMu.Unlock()
 	p.overlayPrices = nil
 	p.overlayPricesExpiry = time.Time{}
+}
+
+func (p *DefaultProvider) SetEventRecorder(r events.Recorder) { p.recorder = r }
+
+func (p *DefaultProvider) publishSubnetsExhausted(nodeClass NodeClass, zoneInfo []v1.ZoneInfo) {
+	if p.recorder == nil {
+		return
+	}
+	for _, zi := range zoneInfo {
+		if p.unavailableOfferings.AllSubnetsUnavailable(zi.SubnetIDs) {
+			p.recorder.Publish(SubnetsExhaustedEvent(nodeClass, zi.Zone, zi.SubnetIDs))
+		}
+	}
 }

@@ -17,6 +17,7 @@ package subnet
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
@@ -47,6 +49,7 @@ type Provider interface {
 	ZonalSubnetsForLaunch(context.Context, *v1.EC2NodeClass, []*cloudprovider.InstanceType, string) (map[string]*Subnet, error)
 	UpdateInflightIPs(*ec2.CreateFleetInput, *ec2.CreateFleetOutput, []*cloudprovider.InstanceType, []*Subnet, string)
 	UpdateICEdSubnet(string)
+	RemoveNodeClass(string)
 }
 
 type DefaultProvider struct {
@@ -56,6 +59,13 @@ type DefaultProvider struct {
 	availableIPAddressCache *cache.Cache
 	cm                      *pretty.ChangeMonitor
 	inflightIPs             map[string]int32
+	subnetMetadata          map[string]subnetMetadata
+	selections              map[string]sets.Set[string]
+}
+
+type subnetMetadata struct {
+	labels map[string]string
+	usable int32
 }
 
 type Subnet struct {
@@ -74,7 +84,9 @@ func NewDefaultProvider(ec2api sdk.EC2API, cache *cache.Cache, availableIPAddres
 		cache:                   cache,
 		availableIPAddressCache: availableIPAddressCache,
 		// inflightIPs is used to track IPs from known launched instances
-		inflightIPs: map[string]int32{},
+		inflightIPs:    map[string]int32{},
+		subnetMetadata: map[string]subnetMetadata{},
+		selections:     map[string]sets.Set[string]{},
 	}
 }
 
@@ -83,6 +95,7 @@ func (p *DefaultProvider) List(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 	defer p.Unlock()
 	filterSets := getFilterSets(nodeClass.Spec.SubnetSelectorTerms)
 	if len(filterSets) == 0 {
+		p.recordSelection(nodeClass.Name, nil)
 		return []ec2types.Subnet{}, nil
 	}
 	hash := utils.GetNodeClassHash(nodeClass)
@@ -113,6 +126,7 @@ func (p *DefaultProvider) List(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 		}
 	}
 	p.cache.SetDefault(hash, lo.Values(subnets))
+	p.recordSelection(nodeClass.Name, subnets)
 	if p.cm.HasChanged(fmt.Sprintf("subnets/%s", nodeClass.Name), lo.Keys(subnets)) {
 		log.FromContext(ctx).
 			WithValues("subnets", lo.Map(lo.Values(subnets), func(s ec2types.Subnet, _ int) v1.Subnet {
@@ -171,6 +185,7 @@ func (p *DefaultProvider) ZonalSubnetsForLaunch(ctx context.Context, nodeClass *
 			prevIPs = trackedIPs
 		}
 		p.inflightIPs[subnet.ID] = prevIPs - predictedIPsUsed
+		p.publishMetrics(subnet.ID)
 	}
 	return zonalSubnets, nil
 }
@@ -229,6 +244,7 @@ func (p *DefaultProvider) UpdateInflightIPs(createFleetInput *ec2.CreateFleetInp
 					scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, originalSubnet.Zone),
 				))
 				p.inflightIPs[originalSubnet.ID] = ips + minPods
+				p.publishMetrics(originalSubnet.ID)
 			}
 		}
 	}
@@ -239,6 +255,81 @@ func (p *DefaultProvider) UpdateICEdSubnet(subnetID string) {
 	defer p.Unlock()
 	p.availableIPAddressCache.SetDefault(subnetID, int32(0))
 	delete(p.inflightIPs, subnetID) // remove any previously tracked IP addresses since we just refreshed from Fleet
+	p.publishMetrics(subnetID)
+}
+
+// RemoveNodeClass drops the subnet selection of a deleted EC2NodeClass so metrics for subnets no other EC2NodeClass selects are deleted
+func (p *DefaultProvider) RemoveNodeClass(nodeClassName string) {
+	p.Lock()
+	defer p.Unlock()
+	delete(p.selections, nodeClassName)
+	p.pruneMetrics()
+}
+
+func (p *DefaultProvider) recordSelection(nodeClassName string, subnets map[string]ec2types.Subnet) {
+	selected := sets.New[string]()
+	for id, s := range subnets {
+		selected.Insert(id)
+		p.subnetMetadata[id] = subnetMetadata{
+			labels: map[string]string{
+				subnetIDLabel: id,
+				zoneLabel:     lo.FromPtr(s.AvailabilityZone),
+				zoneIDLabel:   lo.FromPtr(s.AvailabilityZoneId),
+			},
+			usable: usableIPAddresses(lo.FromPtr(s.CidrBlock)),
+		}
+		p.publishMetrics(id)
+	}
+	if selected.Len() == 0 {
+		delete(p.selections, nodeClassName)
+	} else {
+		p.selections[nodeClassName] = selected
+	}
+	p.pruneMetrics()
+}
+
+func (p *DefaultProvider) pruneMetrics() {
+	selected := sets.New[string]()
+	for _, s := range p.selections {
+		selected = selected.Union(s)
+	}
+	for id, meta := range p.subnetMetadata {
+		if selected.Has(id) {
+			continue
+		}
+		AvailableIPAddresses.Delete(meta.labels)
+		UsableIPAddresses.Delete(meta.labels)
+		delete(p.subnetMetadata, id)
+	}
+}
+
+func (p *DefaultProvider) publishMetrics(subnetID string) {
+	meta, ok := p.subnetMetadata[subnetID]
+	if !ok {
+		return
+	}
+	available, ok := p.inflightIPs[subnetID]
+	if !ok {
+		cached, ok := p.availableIPAddressCache.Get(subnetID)
+		if !ok {
+			return
+		}
+		available = cached.(int32)
+	}
+	available = max(available, 0)
+	AvailableIPAddresses.Set(float64(available), meta.labels)
+	if meta.usable != 0 {
+		UsableIPAddresses.Set(float64(meta.usable), meta.labels)
+	}
+}
+
+func usableIPAddresses(cidr string) int32 {
+	_, ipNet, err := net.ParseCIDR(cidr)
+	if err != nil || ipNet.IP.To4() == nil {
+		return 0
+	}
+	ones, _ := ipNet.Mask.Size()
+	return max(int32(1)<<(32-ones)-5, 0)
 }
 
 func (p *DefaultProvider) LivenessProbe(_ *http.Request) error {
