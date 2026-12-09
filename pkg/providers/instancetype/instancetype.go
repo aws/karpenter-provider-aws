@@ -201,11 +201,11 @@ func (p *DefaultProvider) ListWithCELWarning(ctx context.Context, nodeClass Node
 				return item, nil
 			}
 			// The build runs on behalf of every caller sharing this key, so it shouldn't be canceled with the first one
-			result, err := p.buildInstanceTypes(context.WithoutCancel(ctx), nodeClass)
+			built, err := p.buildInstanceTypes(context.WithoutCancel(ctx), nodeClass)
 			if err == nil {
-				p.instanceTypesCache.SetDefault(key, result)
+				p.instanceTypesCache.SetDefault(key, built)
 			}
-			return result, err
+			return built, err
 		})
 		result = item.(instanceTypeList)
 		if err != nil {
