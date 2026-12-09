@@ -262,6 +262,14 @@ Encrypted root volumes need the KMS permissions EC2 requires to detach them.
   The node boots the old AMI and is replaced on the next drift pass, and when its instance terminates the original root stays behind as an `available` volume.
   `DeleteReplacedRootVolume` only deletes the original volume after a successful swap.
   Karpenter does not delete these volumes, so the user docs tell operators to watch for them (see [Observability](#observability)).
+- **First-boot network config claims pod IPs.** The new root volume boots as a new instance, but the instance keeps its network interfaces and the secondary IPs the VPC CNI assigned to pods.
+  An AMI that builds its network config from every IMDS `local-ipv4s` address of the primary interface adds those pod IPs to the host as static addresses.
+  cloud-init's EC2 datasource does this by default through `apply_full_imds_network_config`.
+  The host then treats the pod IPs as its own, so traffic to them never reaches the pods.
+  The node still becomes `Ready` and the reboot succeeds, but pods that use pod networking crash loop, for example on timeouts to the Kubernetes API, while host network pods stay healthy.
+  A launched instance has no secondary IPs at first boot, so the same AMI works on launch and fails only after a swap.
+  AMIs used with `ReplaceRootVolume` must leave secondary IPs to the CNI, for example with `apply_full_imds_network_config: false`.
+  This is not a gate, because Karpenter can't see how an AMI configures its network before it boots, so the user docs name it.
 
 ## Alternatives Considered
 
