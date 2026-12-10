@@ -64,6 +64,8 @@ func (r raw) Stream(context.Context) (io.ReadCloser, error) {
 type fakeController struct {
 	mu      sync.Mutex
 	scrapes int
+	// kwok is how many DescribeInstances calls KWOK answers per scrape.
+	kwok int
 }
 
 const ec2PerScrape = 7
@@ -89,19 +91,28 @@ karpenter_build_info{commit="abc123",version="v1"} 1
 aws_sdk_go_request_total{action="DescribeInstanceTypes",code="200",service="EC2"} %d
 aws_sdk_go_request_total{action="GetParameter",code="200",service="SSM"} %d
 aws_sdk_go_request_total{action="ReceiveMessage",code="200",service="SQS"} %d
+# TYPE kwok_ec2_calls_total counter
+kwok_ec2_calls_total{action="DescribeInstances",dry_run="false"} %d
+# TYPE karpenter_aws_api_request_throttles_total counter
+karpenter_aws_api_request_throttles_total{action="DescribeCapacityReservations",service="EC2"} %d
 # TYPE go_goroutines gauge
 go_goroutines 40
-`, n, ec2PerScrape*n, n, 100*n)
+`, n, ec2PerScrape*n, n, 100*n, f.kwok*n, n)
 }
 
 const ns = "kube-system"
 
 // provider is the real AWS plugin with its clients swapped for fakes and its levels replaced by the test's.
 func provider(levels perf.Levels, mutate ...func(*perf.Provider)) *perf.Provider {
+	return providerWithKWOK(levels, 3, mutate...)
+}
+
+// providerWithKWOK is provider with the fake controller's KWOK DescribeInstances calls per scrape set to kwok.
+func providerWithKWOK(levels perf.Levels, kwok int, mutate ...func(*perf.Provider)) *perf.Provider {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "karpenter-0", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/name": "karpenter"}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(pod).Build()
-	ctrl := &fakeController{}
+	ctrl := &fakeController{kwok: kwok}
 	kc := k8sfake.NewClientset()
 	kc.PrependProxyReactor("pods", func(a k8stesting.Action) (bool, restclient.ResponseWrapper, error) {
 		if a.(k8stesting.ProxyGetAction).GetPath() == "/metrics" {
@@ -180,6 +191,7 @@ var _ = Describe("AWS plugin", func() {
 		p := performancev2.AWS(env.Clients{})
 		Expect(p.Controller.Namespace).To(Equal(ns))
 		nc := p.NodeClass(&scenarios.Topology)
+		Expect(performancev2.Scenarios).To(ContainElement(HaveField("Name", "apiusage")))
 		Expect(nc).To(BeAssignableToTypeOf(&v1.EC2NodeClass{}))
 		Expect(nc.(*v1.EC2NodeClass).Spec.Role).To(Equal("KarpenterNodeRole-c1"))
 		np := p.NodePool(&scenarios.Topology, nc)
@@ -191,15 +203,46 @@ var _ = Describe("AWS plugin", func() {
 	})
 	It("enables every core scenario and passes validation and the evidence check, so no Stable gate lacks a planted regression", func() {
 		p := performancev2.AWS(env.Clients{})
-		for _, s := range scenarios.All {
+		for _, s := range performancev2.Scenarios {
 			for _, ph := range s.Phases {
 				Expect(p.Levels).To(HaveKey(s.Name+"/"+ph.Name), "levels for %s/%s", s.Name, ph.Name)
 			}
 		}
-		Expect(perf.Validate(p, scenarios.All)).To(Succeed())
+		Expect(perf.Validate(p, performancev2.Scenarios)).To(Succeed())
 		Expect(perf.CheckEvidence(p)).To(Succeed())
 	})
-	It("captures the AWS SDK metrics its own metric reads", func() {
-		Expect(performancev2.AWS(env.Clients{}).Capture).To(ContainElement("aws_sdk_go_"))
+	It("captures the AWS SDK, KWOK and AWS API metrics its own metrics read", func() {
+		Expect(performancev2.AWS(env.Clients{}).Capture).To(ContainElements("aws_sdk_go_", "kwok_ec2_", "karpenter_aws_api_"))
+	})
+	It("names one metric per gated EC2 action", func() {
+		Expect(performancev2.EC2ActionMetric("DescribeCapacityReservations").Name).To(Equal("ec2_describe_capacity_reservations"))
+		Expect(performancev2.AWS(env.Clients{}).Metrics).To(ContainElement(HaveField("Name", "ec2_create_fleet")))
 	})
 })
+
+// apiCallsBound sits between the fake controller's KWOK DescribeInstances rate at 3 calls per scrape (about 90 to 180
+// per minute, depending on how often the phase scrapes) and the same rate 10x higher.
+const apiCallsBound = 450
+
+// ec2_describe_instances adds KWOK's calls to the SDK's, normalizes a phase with no node change per minute, and holds
+// at 1x while a 10x regression breaches the same gate.
+var _ = perf.Suite(func() *perf.Provider {
+	return provider(perf.Levels{"apicalls/scaleOut": {performancev2.EC2ActionMetric("DescribeInstances").Experimental(apiCallsBound)}})
+}, fakeScenario("apicalls", func(rep *perf.Result) {
+	Expect(rep).ToNot(BeNil())
+	kwok := rep.Counter("kwok_ec2_calls_total", map[string]string{"action": "DescribeInstances"})
+	Expect(kwok).To(BeNumerically(">=", 2*3), "a delta over at least 3 scrapes")
+	Expect(performancev2.EC2Calls(rep, "DescribeInstances")).To(Equal(float64(kwok)), "KWOK's calls count as EC2 calls")
+	sdk := rep.Counter("aws_sdk_go_request_total", map[string]string{"service": "EC2", "action": "DescribeInstanceTypes"})
+	Expect(performancev2.EC2Calls(rep, "DescribeInstanceTypes")).To(Equal(float64(sdk)), "SDK calls count as EC2 calls")
+	Expect(performancev2.EC2CallsMetric.Value(rep)).To(BeNumerically("~", float64(kwok+sdk)/rep.Total.Minutes(), 1e-6), "per minute with no node change")
+	Expect(performancev2.AWSAPIThrottles.Value(rep)).To(BeNumerically(">", 0))
+	Expect(rep.Gates).To(ContainElement(SatisfyAll(HaveField("Metric", "ec2_describe_instances"), HaveField("Passed", true))))
+}))
+
+var _ = perf.Suite(func() *perf.Provider {
+	return providerWithKWOK(perf.Levels{"apicalls10x/scaleOut": {performancev2.EC2ActionMetric("DescribeInstances").Experimental(apiCallsBound)}}, 30)
+}, fakeScenario("apicalls10x", func(rep *perf.Result) {
+	Expect(rep).ToNot(BeNil())
+	Expect(rep.Gates).To(ContainElement(SatisfyAll(HaveField("Metric", "ec2_describe_instances"), HaveField("Passed", false))), "a 10x regression breaches the gate")
+}))
