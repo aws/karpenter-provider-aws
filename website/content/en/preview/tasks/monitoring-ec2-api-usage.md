@@ -44,8 +44,8 @@ Karpenter exposes Prometheus metrics (by default at `:8080/metrics`, configurabl
 see the [Metrics reference]({{< relref "../reference/metrics" >}})). The AWS SDK request metrics are
 the most direct measure of Karpenter's Amazon EC2 call volume and throttling. They are labeled by
 `service` (for example, `EC2`), `action` (the API operation, for example `DescribeSubnets` or
-`CreateFleet`), and `code` (the HTTP status code — `200` for success, and `503` for the
-`RequestLimitExceeded` throttling response):
+`CreateFleet`), and `code` (the HTTP status code, for example `200` for success. EC2 returns `503` for
+`RequestLimitExceeded` throttling, but also for other server errors such as `Unavailable`):
 
 * `aws_sdk_go_request_total` — total AWS SDK requests, by `service`, `action`, and `code`.
 * `aws_sdk_go_request_attempt_total` — total request attempts (a single request may make multiple
@@ -53,18 +53,30 @@ the most direct measure of Karpenter's Amazon EC2 call volume and throttling. Th
 * `aws_sdk_go_request_retry_count` — number of retry attempts per request. Sustained retries are an
   early indicator of throttling, because the AWS SDK retries throttled requests before they surface
   as an error.
+* `karpenter_aws_api_request_throttles_total` — request attempts that AWS throttled, by `service` and
+  `action`, including attempts the SDK retried successfully. Unlike the HTTP status code, it counts
+  throttling the same way for every service (for example, EC2 `RequestLimitExceeded` and SSM
+  `ThrottlingException`) and doesn't include other `503` errors.
+* `karpenter_aws_api_request_errors_total` — request attempts that failed with any other error, by
+  `service`, `action`, and the AWS error `code` (for example, `UnauthorizedOperation`).
 
-For example, to graph Karpenter's Amazon EC2 request rate by operation:
+For example, to graph the Amazon EC2 calls Karpenter actually makes, retries included, by operation:
 
 ```
-sum by (action) (rate(aws_sdk_go_request_total{service="EC2"}[5m]))
+sum by (action) (rate(aws_sdk_go_request_attempt_total{service="EC2"}[5m]))
 ```
 
 To graph the throttled fraction of Karpenter's Amazon EC2 request attempts (`aws_sdk_go_request_total` is labeled with each request's final status, so it misses throttled attempts that a retry resolved):
 
 ```
-sum(rate(aws_sdk_go_request_attempt_total{service="EC2", code="503"}[5m]))
+sum(rate(karpenter_aws_api_request_throttles_total{service="EC2"}[5m]))
   / sum(rate(aws_sdk_go_request_attempt_total{service="EC2"}[5m]))
+```
+
+To see which actions are throttled:
+
+```
+sum by (action) (rate(karpenter_aws_api_request_throttles_total[5m]))
 ```
 
 ### See also
