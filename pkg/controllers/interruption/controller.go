@@ -24,6 +24,7 @@ import (
 
 	"github.com/awslabs/operatorpkg/reconciler"
 	"github.com/awslabs/operatorpkg/singleton"
+	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
@@ -100,12 +101,13 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	}
 
 	errs := make([]error, len(sqsMessages))
+	handled := make([]bool, len(sqsMessages))
 	workqueue.ParallelizeUntil(ctx, 10, len(sqsMessages), func(i int) {
 		msg, e := c.parseMessage(sqsMessages[i])
 		if e != nil {
 			// If we fail to parse, then we should delete the message but still log the error
 			log.FromContext(ctx).Error(e, "failed parsing interruption message")
-			errs[i] = c.deleteMessage(ctx, sqsMessages[i])
+			handled[i] = true
 			return
 		}
 		ReceivedMessages.Inc(map[string]string{messageTypeLabel: string(msg.Kind())})
@@ -121,9 +123,11 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		if msg.Kind() != messages.NoOpKind && !msg.StartTime().IsZero() {
 			MessageLatency.Observe(time.Since(msg.StartTime()).Seconds(), nil)
 		}
-		errs[i] = c.deleteMessage(ctx, sqsMessages[i])
+		handled[i] = true
 	})
-	if err = multierr.Combine(errs...); err != nil {
+	deleted, err := c.sqsProvider.DeleteSQSMessages(ctx, lo.Filter(sqsMessages, func(_ *sqstypes.Message, i int) bool { return handled[i] }))
+	DeletedMessages.Add(float64(deleted), nil)
+	if err = multierr.Combine(append(errs, err)...); err != nil {
 		return reconciler.Result{}, err
 	}
 	return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil
@@ -147,12 +151,4 @@ func (c *Controller) parseMessage(raw *sqstypes.Message) (messages.Message, erro
 		return nil, fmt.Errorf("parsing sqs message, %w", err)
 	}
 	return msg, nil
-}
-
-func (c *Controller) deleteMessage(ctx context.Context, msg *sqstypes.Message) error {
-	if err := c.sqsProvider.DeleteSQSMessage(ctx, msg); err != nil {
-		return fmt.Errorf("deleting sqs message, %w", err)
-	}
-	DeletedMessages.Inc(nil)
-	return nil
 }
