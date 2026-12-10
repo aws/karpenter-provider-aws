@@ -17,11 +17,10 @@ package main
 import (
 	"sigs.k8s.io/karpenter/test/suites/performancev2/env"
 	"sigs.k8s.io/karpenter/test/suites/performancev2/perf"
-	"sigs.k8s.io/karpenter/test/suites/performancev2/perf/scenarios"
 
 	"github.com/aws/karpenter-provider-aws/test/suites/performancev2"
 )
 
 func main() {
-	perf.InventoryMain(scenarios.All, performancev2.AWS(env.Clients{}))
+	perf.InventoryMain(performancev2.Scenarios, performancev2.AWS(env.Clients{}))
 }

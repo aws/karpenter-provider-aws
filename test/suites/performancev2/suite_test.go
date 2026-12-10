@@ -22,7 +22,6 @@ import (
 
 	"sigs.k8s.io/karpenter/test/suites/performancev2/env"
 	"sigs.k8s.io/karpenter/test/suites/performancev2/perf"
-	"sigs.k8s.io/karpenter/test/suites/performancev2/perf/scenarios"
 
 	"github.com/aws/karpenter-provider-aws/test/suites/performancev2"
 )
@@ -35,4 +34,4 @@ func TestPerformance(t *testing.T) {
 	RunSpecs(t, "PerformanceV2 AWS")
 }
 
-var _ = perf.Suite(func() *perf.Provider { return performancev2.AWS(clients) }, scenarios.All...)
+var _ = perf.Suite(func() *perf.Provider { return performancev2.AWS(clients) }, performancev2.Scenarios...)
