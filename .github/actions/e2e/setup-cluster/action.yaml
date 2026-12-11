@@ -37,6 +37,9 @@ inputs:
   private_cluster:
     description: "Whether to create a private cluster which does not add access to the public internet. Valid values are 'true' or 'false'"
     default: 'false'
+  cache_mutation_detector:
+    description: "Whether to run Karpenter with client-go's cache mutation detector, which crashes the controller when it writes an informer's object. Valid values are 'true' or 'false'"
+    default: 'false'
   git_ref:
     description: "The git commit, tag, or branch to check out. Requires a corresponding Karpenter snapshot release"
   karpenter_git_ref:
@@ -324,6 +327,7 @@ runs:
       k8s_version: ${{ inputs.k8s_version }}
       git_ref: ${{ inputs.karpenter_git_ref || inputs.git_ref }}
       private_cluster: ${{ inputs.private_cluster }}
+      cache_mutation_detector: ${{ inputs.cache_mutation_detector }}
   - name: classify setup failure
     if: failure()
     shell: bash

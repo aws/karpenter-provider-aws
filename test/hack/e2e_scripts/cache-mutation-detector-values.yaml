@@ -1,0 +1,6 @@
+# Runs Karpenter with client-go's cache mutation detector, which panics when the controller writes an object its
+# informers hold: https://pkg.go.dev/k8s.io/client-go/tools/cache#NewCacheMutationDetector
+controller:
+  env:
+    - name: KUBE_CACHE_MUTATION_DETECTOR
+      value: "true"

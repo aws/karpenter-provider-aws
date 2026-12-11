@@ -143,6 +143,8 @@ jobs:
           eksctl_version: v0.217.0
           ip_family: ${{ contains(inputs.suite, 'IPv6') && 'IPv6' || 'IPv4' }} # Set the value to IPv6 if IPv6 suite, else IPv4
           private_cluster: ${{ inputs.workflow_trigger == 'private_cluster' }}
+          # The detector keeps a copy of every object for minutes and compares them every second, which would skew scale and soak runs
+          cache_mutation_detector: ${{ inputs.workflow_trigger != 'scale' && inputs.workflow_trigger != 'soak' }}
           git_ref: ${{ inputs.git_ref }}
           ecr_account_id: ${{ vars.SNAPSHOT_ACCOUNT_ID }}
           ecr_region: ${{ vars.SNAPSHOT_REGION }}

@@ -16,6 +16,12 @@ if [ -n "${K8S_VERSION:-}" ] && [ "${K8S_VERSION%%.*}" = "1" ] && [ "$K8S_MINOR"
   DRA_FLAGS=""
 fi
 
+# client-go's cache mutation detector panics when the controller writes an object its informers hold, which ExpectNoCrashes reports
+MUTATION_DETECTOR_FLAGS=""
+if [ "${CACHE_MUTATION_DETECTOR:-false}" = "true" ]; then
+  MUTATION_DETECTOR_FLAGS="--values $(dirname "$0")/cache-mutation-detector-values.yaml"
+fi
+
 helm upgrade --install karpenter "${CHART}" \
   -n kube-system \
   --version "0-$(git rev-parse HEAD)" \
@@ -36,6 +42,7 @@ helm upgrade --install karpenter "${CHART}" \
   --set settings.awsFeatureGates.nodeClassCEL=true \
   --set settings.awsFeatureGates.rebootForRepair=true \
   $DRA_FLAGS \
+  $MUTATION_DETECTOR_FLAGS \
   --set controller.resources.requests.cpu=5 \
   --set controller.resources.requests.memory=3Gi \
   --set controller.resources.limits.cpu=5 \
