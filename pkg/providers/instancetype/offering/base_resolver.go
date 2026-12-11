@@ -145,6 +145,9 @@ func (r *BaseResolver) ResolveOfferings(
 				if zonefound {
 					offering.Requirements.Add(scheduling.NewRequirement(v1.LabelTopologyZoneID, corev1.NodeSelectorOpIn, zonalInfo.ZoneID))
 				}
+				if isCompatibleWithNodeClass && itZones.Has(zone) && !offering.Available {
+					offering.UnavailableReason = r.unavailableReason(ec2types.InstanceType(it.Name), zone, capacityType, subnetIDs, isZonalShifted, hasPrice, pg, pgOpts)
+				}
 				cachedOfferings = append(cachedOfferings, offering)
 			}
 		}
@@ -262,4 +265,29 @@ func capacityTypesKeyFor(capacityTypes []string) (capacityTypesKey, bool) {
 		}
 	}
 	return key, true
+}
+
+// unavailableReason names the first cause that makes an offering unavailable. Reasons never name the instance type,
+// so offerings that are unavailable for the same cause share one reason in scheduling errors.
+func (r *BaseResolver) unavailableReason(instanceType ec2types.InstanceType, zone, capacityType string, subnetIDs []string, isZonalShifted, hasPrice bool, pg *placementgroup.PlacementGroup, pgOpts []awscache.UnavailableOfferingsOption) string {
+	switch {
+	case isZonalShifted:
+		return ZonalShiftReason(zone)
+	case r.UnavailableOfferings.AllSubnetsUnavailable(subnetIDs):
+		return SubnetsExhaustedReason(zone)
+	case r.UnavailableOfferings.IsCapacityTypeUnavailable(capacityType):
+		return CapacityTypeUnavailableReason(capacityType)
+	}
+	if code, ok := r.UnavailableOfferings.OfferingUnavailableReason(instanceType, zone, capacityType); ok {
+		return InsufficientCapacityReason(zone, capacityType, code)
+	}
+	if len(pgOpts) > 0 {
+		if code, ok := r.UnavailableOfferings.OfferingUnavailableReason(instanceType, zone, capacityType, pgOpts...); ok {
+			return PlacementGroupInsufficientCapacityReason(zone, capacityType, pg.ID, code)
+		}
+	}
+	if !hasPrice {
+		return NoPriceReason(zone, capacityType)
+	}
+	return ""
 }
