@@ -480,6 +480,9 @@ For the interruption queue you created (`${KarpenterInterruptionQueue.Arn}`), th
   ]
 }
 ```
+
+When the `InterruptionQueueKmsKeyArn` parameter is set, the template also adds an `AllowInterruptionQueueDecrypt` statement that allows `kms:Decrypt` on that key, which the controller needs to read messages from an encrypted queue. See [KarpenterInterruptionQueue]({{< relref "#karpenterinterruptionqueue" >}}).
+
 ### KarpenterControllerZonalShiftPolicy
 
 The `ZonalShiftPolicy` manages access to Zonal Shift data for your cluster. Given a cluster name of `bob-karpenter-demo`, this policy would be named: `KarpenterControllerZonalShiftPolicy-bob-karpenter-demo`
@@ -643,6 +646,7 @@ The resources defined in this section include:
 
 The [AWS::SQS::Queue](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-sqs-queue.html) resource is used to create an Amazon SQS standard queue.
 Properties of that resource set the `QueueName` to the name of your cluster, the time for which SQS retains each message (`MessageRetentionPeriod`) to 300 seconds, and enabling serverside-side encryption using SQS owned encryption keys (`SqsManagedSseEnabled`) to `true`.
+If you set the optional `InterruptionQueueKmsKeyArn` parameter, the queue is instead encrypted with that customer managed KMS key (`KmsMasterKeyId`) and `SqsManagedSseEnabled` is left unset, because SQS supports a single server-side encryption option per queue.
 See [SetQueueAttributes](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SetQueueAttributes.html) for descriptions of some of these attributes.
 
 ```yaml
@@ -651,7 +655,48 @@ KarpenterInterruptionQueue:
   Properties:
     QueueName: !Sub "${ClusterName}"
     MessageRetentionPeriod: 300
-    SqsManagedSseEnabled: true
+    SqsManagedSseEnabled: !If [HasInterruptionQueueKmsKey, !Ref "AWS::NoValue", true]
+    KmsMasterKeyId: !If [HasInterruptionQueueKmsKey, !Ref InterruptionQueueKmsKeyArn, !Ref "AWS::NoValue"]
+```
+
+#### Encrypting the queue with your own KMS key
+
+To encrypt the queue with a customer managed KMS key, pass the key's ARN when deploying the template:
+
+```bash
+aws cloudformation deploy \
+  --stack-name "Karpenter-${CLUSTER_NAME}" \
+  --template-file cloudformation.yaml \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides "ClusterName=${CLUSTER_NAME}" "InterruptionQueueKmsKeyArn=arn:aws:kms:<region>:<account-id>:key/<key-id>"
+```
+
+The parameter must be a key ARN (not a key ID or alias) because the same value is used as the `Resource` of the controller's `kms:Decrypt` permission. When it is set, the `KarpenterControllerInterruptionPolicy` gains the following statement:
+
+```json
+{
+  "Sid": "AllowInterruptionQueueDecrypt",
+  "Effect": "Allow",
+  "Resource": "${InterruptionQueueKmsKeyArn}",
+  "Action": "kms:Decrypt"
+}
+```
+
+The template doesn't create or modify the key. Amazon EventBridge publishes the instance notification events to the queue, so the key policy of your key must allow the EventBridge service principal to use it. See [Amazon SQS key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html) for details. For example:
+
+```json
+{
+  "Sid": "AllowEventBridgeToUseTheKey",
+  "Effect": "Allow",
+  "Principal": {
+    "Service": "events.amazonaws.com"
+  },
+  "Action": [
+    "kms:Decrypt",
+    "kms:GenerateDataKey"
+  ],
+  "Resource": "*"
+}
 ```
 
 ### KarpenterInterruptionQueuePolicy
