@@ -111,15 +111,32 @@ func (u *UnavailableOfferings) SeqNum(instanceType ec2types.InstanceType) uint64
 // does not incorrectly prevent launches of the same instance type + zone without that placement group.
 // When a partition is specified in the scope, the lookup is further scoped to that partition.
 func (u *UnavailableOfferings) IsUnavailable(instanceType ec2types.InstanceType, zone string, subnetIDs []string, capacityType string, opts ...UnavailableOfferingsOption) bool {
-	_, offeringFound := u.offeringCache.Get(u.key(instanceType, zone, capacityType, opts...))
-	_, capacityTypeFound := u.capacityTypeCache.Get(capacityType)
-	// we should only mark the zone as unavailable if all subnets are in the cache
-	// if there are no subnets in the list, it should not cause unavailability as we expect scheduling requirements to capture that
-	allSubnetsUnavailable := lo.EveryBy(subnetIDs, func(subnetID string) bool {
+	_, offeringFound := u.OfferingUnavailableReason(instanceType, zone, capacityType, opts...)
+	return offeringFound || u.IsCapacityTypeUnavailable(capacityType) || u.AllSubnetsUnavailable(subnetIDs)
+}
+
+// OfferingUnavailableReason returns the error code an offering was marked unavailable with, and whether it is marked.
+func (u *UnavailableOfferings) OfferingUnavailableReason(instanceType ec2types.InstanceType, zone, capacityType string, opts ...UnavailableOfferingsOption) (string, bool) {
+	v, found := u.offeringCache.Get(u.key(instanceType, zone, capacityType, opts...))
+	if !found {
+		return "", false
+	}
+	reason, _ := v.(string)
+	return reason, true
+}
+
+func (u *UnavailableOfferings) IsCapacityTypeUnavailable(capacityType string) bool {
+	_, found := u.capacityTypeCache.Get(capacityType)
+	return found
+}
+
+// AllSubnetsUnavailable is true when every subnet is marked out of IPs. No subnets never makes a zone unavailable,
+// since scheduling requirements already exclude it.
+func (u *UnavailableOfferings) AllSubnetsUnavailable(subnetIDs []string) bool {
+	return len(subnetIDs) != 0 && lo.EveryBy(subnetIDs, func(subnetID string) bool {
 		_, found := u.subnetCache.Get(subnetID)
 		return found
 	})
-	return offeringFound || capacityTypeFound || (allSubnetsUnavailable && len(subnetIDs) != 0)
 }
 
 // MarkUnavailable communicates recently observed temporary capacity shortages in the provided offerings.
@@ -149,7 +166,7 @@ func (u *UnavailableOfferings) MarkUnavailable(ctx context.Context, instanceType
 		logValues = append(logValues, key, unavailableReason[key])
 	}
 	log.FromContext(ctx).WithValues(logValues...).V(1).Info("removing offering from offerings")
-	u.offeringCache.SetDefault(u.key(instanceType, zone, capacityType, opts...), struct{}{})
+	u.offeringCache.SetDefault(u.key(instanceType, zone, capacityType, opts...), unavailableReason["reason"])
 	u.offeringCacheSeqNumMu.Lock()
 	u.offeringCacheSeqNum[instanceType]++
 	u.offeringCacheSeqNumMu.Unlock()
