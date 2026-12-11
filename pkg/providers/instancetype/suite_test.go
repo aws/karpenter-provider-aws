@@ -3809,6 +3809,141 @@ var _ = Describe("InstanceTypeProvider", func() {
 			Expect(lo.EveryBy(offerings, func(o *corecloudprovider.Offering) bool { return o.Compatible })).To(BeTrue())
 		})
 	})
+	Context("Unavailable Reasons", func() {
+		offeringIn := func(offerings corecloudprovider.Offerings, zone, capacityType string) *corecloudprovider.Offering {
+			GinkgoHelper()
+			of, ok := lo.Find(offerings, func(o *corecloudprovider.Offering) bool {
+				return o.Zone() == zone && o.CapacityType() == capacityType
+			})
+			Expect(ok).To(BeTrue(), "offering %s/%s should exist", zone, capacityType)
+			return of
+		}
+		expectReason := func(of *corecloudprovider.Offering, reason string) {
+			GinkgoHelper()
+			Expect(of.Available).To(BeFalse())
+			Expect(of.Compatible).To(BeTrue())
+			Expect(of.UnavailableReason).To(Equal(reason))
+		}
+		shiftZone := func(zoneID string) {
+			awsEnv.ARCZonalShiftAPI.GetManagedResourceBehavior.Output.Set(&arczonalshift.GetManagedResourceOutput{
+				ZonalShifts: []arczonalshifttypes.ZonalShiftInResource{{
+					AwayFrom:      aws.String(zoneID),
+					ExpiryTime:    aws.Time(time.Now().Add(time.Hour)),
+					AppliedStatus: arczonalshifttypes.AppliedStatusApplied,
+				}},
+			})
+			Expect(awsEnv.ZonalShiftProvider.UpdateZonalShifts(ctx)).To(Succeed())
+		}
+		It("should leave available offerings without a reason", func() {
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			Expect(lo.EveryBy(offerings, func(o *corecloudprovider.Offering) bool { return o.UnavailableReason == "" })).To(BeTrue())
+		})
+		It("should name a zonal shift", func() {
+			shiftZone("tstz1-1a")
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			expectReason(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeOnDemand), "zone test-zone-1a: zonal shift in progress")
+			expectReason(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeSpot), "zone test-zone-1a: zonal shift in progress")
+			Expect(offeringIn(offerings, "test-zone-1b", karpv1.CapacityTypeOnDemand).UnavailableReason).To(BeEmpty())
+		})
+		It("should name a zone whose subnets are out of IPs", func() {
+			awsEnv.UnavailableOfferingsCache.MarkSubnetUnavailable("subnet-test1")
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			expectReason(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeOnDemand), "zone test-zone-1a: all subnets are out of free IP addresses")
+			Expect(offeringIn(offerings, "test-zone-1b", karpv1.CapacityTypeOnDemand).UnavailableReason).To(BeEmpty())
+		})
+		It("should name an unavailable capacity type", func() {
+			awsEnv.UnavailableOfferingsCache.MarkCapacityTypeUnavailable(karpv1.CapacityTypeSpot)
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			expectReason(offeringIn(offerings, "test-zone-1b", karpv1.CapacityTypeSpot), "spot: capacity type unavailable after a recent launch failure")
+			Expect(offeringIn(offerings, "test-zone-1b", karpv1.CapacityTypeOnDemand).UnavailableReason).To(BeEmpty())
+		})
+		It("should name insufficient capacity with its error code", func() {
+			awsEnv.UnavailableOfferingsCache.MarkUnavailable(ctx, ec2types.InstanceTypeM5Large, "test-zone-1a", karpv1.CapacityTypeOnDemand, map[string]string{"reason": "InsufficientInstanceCapacity"})
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			expectReason(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeOnDemand), "zone test-zone-1a: recent on-demand launch failure (InsufficientInstanceCapacity)")
+			Expect(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeSpot).UnavailableReason).To(BeEmpty())
+		})
+		It("should name insufficient capacity scoped to the placement group", func() {
+			awsEnv.EC2API.DescribePlacementGroupsOutput.Set(&ec2.DescribePlacementGroupsOutput{PlacementGroups: []ec2types.PlacementGroup{{
+				GroupId: lo.ToPtr("pg-123"), GroupName: lo.ToPtr("pg"), State: ec2types.PlacementGroupStateAvailable, Strategy: ec2types.PlacementStrategySpread,
+			}}})
+			nodeClass.Spec.PlacementGroupSelector = &v1.PlacementGroupSelector{ID: lo.ToPtr("pg-123")}
+			awsEnv.UnavailableOfferingsCache.MarkUnavailable(ctx, ec2types.InstanceTypeM5Large, "test-zone-1a", karpv1.CapacityTypeOnDemand, map[string]string{"reason": "InsufficientInstanceCapacity"}, awscache.WithPlacementGroup("pg-123"))
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			expectReason(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeOnDemand), "zone test-zone-1a: recent on-demand launch failure in placement group pg-123 (InsufficientInstanceCapacity)")
+			Expect(offeringIn(offerings, "test-zone-1b", karpv1.CapacityTypeOnDemand).UnavailableReason).To(BeEmpty())
+		})
+		It("should name a missing spot price", func() {
+			now := time.Now()
+			awsEnv.EC2API.DescribeSpotPriceHistoryBehavior.Output.Set(&ec2.DescribeSpotPriceHistoryOutput{
+				SpotPriceHistory: []ec2types.SpotPrice{{AvailabilityZone: aws.String("test-zone-1a"), InstanceType: "m5.large", SpotPrice: aws.String("0.004"), Timestamp: &now}},
+			})
+			Expect(awsEnv.PricingProvider.UpdateSpotPricing(ctx)).To(Succeed())
+			offerings := listOfferings(ctx, nodeClass, "m5.large")
+			expectReason(offeringIn(offerings, "test-zone-1b", karpv1.CapacityTypeSpot), "zone test-zone-1b: no spot price")
+			Expect(offeringIn(offerings, "test-zone-1a", karpv1.CapacityTypeSpot).UnavailableReason).To(BeEmpty())
+		})
+		Context("Reserved", func() {
+			BeforeEach(func() {
+				awsEnv.CapacityReservationProvider.SetAvailableInstanceCount("cr-123", 1)
+				nodeClass.Status.CapacityReservations = []v1.CapacityReservation{{
+					AvailabilityZone: "test-zone-1a", ID: "cr-123", InstanceType: "m5.large", ReservationType: v1.CapacityReservationTypeDefault,
+				}}
+			})
+			It("should name an expiring reservation", func() {
+				nodeClass.Status.CapacityReservations[0].State = v1.CapacityReservationStateExpiring
+				expectReason(offeringIn(listOfferings(ctx, nodeClass, "m5.large"), "test-zone-1a", karpv1.CapacityTypeReserved), "capacity reservation cr-123: expiring")
+			})
+			It("should name a reservation marked unavailable", func() {
+				awsEnv.UnavailableOfferingsCache.MarkUnavailable(ctx, ec2types.InstanceTypeM5Large, "test-zone-1a", karpv1.CapacityTypeReserved, map[string]string{"reason": "ReservationCapacityExceeded"}, awscache.WithReservationID("cr-123"))
+				expectReason(offeringIn(listOfferings(ctx, nodeClass, "m5.large"), "test-zone-1a", karpv1.CapacityTypeReserved), "capacity reservation cr-123: recently unavailable (ReservationCapacityExceeded)")
+			})
+			It("should name a zonal shift for a reservation", func() {
+				shiftZone("tstz1-1a")
+				expectReason(offeringIn(listOfferings(ctx, nodeClass, "m5.large"), "test-zone-1a", karpv1.CapacityTypeReserved), "zone test-zone-1a: zonal shift in progress")
+			})
+		})
+		Context("Pod scheduling message", func() {
+			var recordingProv *provisioning.Provisioner
+			BeforeEach(func() {
+				awsEnv.EventRecorder.Reset()
+				recordingProv = provisioning.NewProvisioner(env.Client, awsEnv.EventRecorder, cloudProvider, cluster, fakeClock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), prediction.NewStore(env.Client))
+			})
+			podMessage := func() string {
+				GinkgoHelper()
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				pod := coretest.UnschedulablePod(coretest.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1a"}})
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, recordingProv, pod)
+				ExpectNotScheduled(ctx, env.Client, pod)
+				evt, ok := lo.Find(awsEnv.EventRecorder.Events(), func(e events.Event) bool { return strings.Contains(e.Message, "unavailable offerings:") })
+				Expect(ok).To(BeTrue(), "a scheduling event should name unavailable offerings")
+				return evt.Message
+			}
+			It("should say a pinned zone is out of IPs", func() {
+				awsEnv.UnavailableOfferingsCache.MarkSubnetUnavailable("subnet-test1")
+				Expect(podMessage()).To(MatchRegexp(`unavailable offerings: zone test-zone-1a: all subnets are out of free IP addresses \(\d+ instance types\)$`))
+			})
+			It("should say a pinned zone is shifted away", func() {
+				shiftZone("tstz1-1a")
+				Expect(podMessage()).To(MatchRegexp(`unavailable offerings: zone test-zone-1a: zonal shift in progress \(\d+ instance types\)$`))
+			})
+			It("should collapse insufficient capacity across every instance type in a zone into one line", func() {
+				its, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
+				Expect(err).ToNot(HaveOccurred())
+				for _, it := range its {
+					for _, ct := range []string{karpv1.CapacityTypeOnDemand, karpv1.CapacityTypeSpot} {
+						awsEnv.UnavailableOfferingsCache.MarkUnavailable(ctx, ec2types.InstanceType(it.Name), "test-zone-1a", ct, map[string]string{"reason": "InsufficientInstanceCapacity"})
+					}
+				}
+				nodePool.Spec.Template.Spec.Requirements = append(nodePool.Spec.Template.Spec.Requirements, karpv1.NodeSelectorRequirementWithMinValues{
+					Key: karpv1.CapacityTypeLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{karpv1.CapacityTypeOnDemand},
+				})
+				msg := podMessage()
+				Expect(msg).To(MatchRegexp(`unavailable offerings: zone test-zone-1a: recent on-demand launch failure \(InsufficientInstanceCapacity\) \(\d+ instance types\)$`))
+				Expect(strings.Count(msg, "zone test-zone-1a:")).To(Equal(1))
+			})
+		})
+	})
 	Context("Offering Resolvers", func() {
 		It("should call additional resolvers registered via variadic param", func() {
 			resolver := &fakeOfferingResolver{
@@ -3851,16 +3986,17 @@ var _ = Describe("InstanceTypeProvider", func() {
 				})
 			})).To(BeTrue(), "expected at least one offering with CapacityOverride from the registered resolver")
 		})
-		It("should carry Available and Compatible onto each of a partition placement group's offerings", func() {
+		It("should carry Available, Compatible and UnavailableReason onto each of a partition placement group's offerings", func() {
 			offerings := corecloudprovider.Offerings{
 				{
 					Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"}),
 					Available:    false,
 				},
 				{
-					Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeSpot, corev1.LabelTopologyZone: "test-zone-1a"}),
-					Available:    false,
-					Compatible:   true,
+					Requirements:      scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeSpot, corev1.LabelTopologyZone: "test-zone-1a"}),
+					Available:         false,
+					Compatible:        true,
+					UnavailableReason: "zone test-zone-1a: zonal shift in progress",
 				},
 			}
 			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 2}
@@ -3869,6 +4005,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			for _, o := range expanded {
 				Expect(o.Available).To(BeFalse())
 				Expect(o.Compatible).To(Equal(o.CapacityType() == karpv1.CapacityTypeSpot))
+				Expect(o.UnavailableReason).To(Equal(lo.Ternary(o.CapacityType() == karpv1.CapacityTypeSpot, "zone test-zone-1a: zonal shift in progress", "")))
 			}
 		})
 	})

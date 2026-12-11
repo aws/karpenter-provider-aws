@@ -111,7 +111,23 @@ func (r *ReservedCapacityResolver) ResolveOfferings(
 		if zoneFound {
 			offering.Requirements.Add(scheduling.NewRequirement(v1.LabelTopologyZoneID, corev1.NodeSelectorOpIn, zonalInfo.ZoneID))
 		}
+		offering.UnavailableReason = r.unavailableReason(ec2types.InstanceType(it.Name), reservation, offering, itZones, isZonalShifted)
 		offerings = append(offerings, offering)
 	}
 	return offerings
+}
+
+func (r *ReservedCapacityResolver) unavailableReason(instanceType ec2types.InstanceType, reservation *v1.CapacityReservation, offering *cloudprovider.Offering, itZones sets.Set[string], isZonalShifted bool) string {
+	switch {
+	case offering.Available || !offering.Compatible || !itZones.Has(reservation.AvailabilityZone):
+		return ""
+	case isZonalShifted:
+		return ZonalShiftReason(reservation.AvailabilityZone)
+	case reservation.State == v1.CapacityReservationStateExpiring:
+		return ReservationExpiringReason(reservation.ID)
+	}
+	if code, ok := r.UnavailableOfferings.OfferingUnavailableReason(instanceType, reservation.AvailabilityZone, karpv1.CapacityTypeReserved, awscache.WithReservationID(reservation.ID)); ok {
+		return ReservationUnavailableReason(reservation.ID, code)
+	}
+	return ""
 }
