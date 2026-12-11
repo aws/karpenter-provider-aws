@@ -33,7 +33,7 @@ Pinterest validated the mechanism on `i4i.2xlarge`: a canary file on instance st
 apiVersion: karpenter.k8s.aws/v1
 kind: EC2NodeClass
 spec:
-  amiDriftPolicy: ReplaceRootVolume   # ReplaceInstance (default) | ReplaceRootVolume
+  amiDriftAction: ReplaceRootVolume   # ReplaceNode (default) | ReplaceRootVolume
 ```
 
 - `ReplaceInstance`: today's behavior.
