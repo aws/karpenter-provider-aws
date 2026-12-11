@@ -225,6 +225,7 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 			reservationInterruptible bool
 		}
 		paramsToBlockDeviceMappings := map[launchTemplateParams][]*v1.BlockDeviceMapping{}
+		hasVolumeSizeExpressions := nodeClass.HasVolumeSizeExpressions()
 		// paramsForInstanceType computes the launch template grouping key for an instance type.
 		paramsForInstanceType := func(it *cloudprovider.InstanceType) (launchTemplateParams, error) {
 			var reservationType v1.CapacityReservationType
@@ -277,11 +278,15 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 			}
 			// volumeSize CEL expressions are resolved through the same shared path as the scheduler's ephemeral-storage
 			// capacity (ResolveBlockDeviceMappings), so the volume created matches the capacity that was reserved.
-			resolvedBlockDeviceMappings, err := ResolveBlockDeviceMappings(ctx, r.celEnv, nodeClass.Spec.BlockDeviceMappings, func() (kubeletcel.InstanceTypeVars, error) { return celVarsFromInstanceType(it, r.eniLookup) })
-			if err != nil {
-				return launchTemplateParams{}, serrors.Wrap(
-					fmt.Errorf("resolving blockDeviceMappings, %w", err),
-					"instance-type", it.Name)
+			// Without expressions every instance type shares the NodeClass' mappings, so volumeSizes can't split the grouping.
+			resolvedBlockDeviceMappings, volumeSizes := nodeClass.Spec.BlockDeviceMappings, ""
+			if hasVolumeSizeExpressions {
+				if resolvedBlockDeviceMappings, err = ResolveBlockDeviceMappings(ctx, r.celEnv, nodeClass.Spec.BlockDeviceMappings, celVars); err != nil {
+					return launchTemplateParams{}, serrors.Wrap(
+						fmt.Errorf("resolving blockDeviceMappings, %w", err),
+						"instance-type", it.Name)
+				}
+				volumeSizes = serializeVolumeSizes(resolvedBlockDeviceMappings)
 			}
 			params := launchTemplateParams{
 				// Shares its efa.Provider with the instance provider, which records the EFA count on the instance.
@@ -293,7 +298,7 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 				maxPods:                int(it.Capacity.Pods().Value()),
 				resolvedKubeReserved:   serializeResourceMap(resolvedKubeReserved),
 				resolvedSystemReserved: serializeResourceMap(resolvedSystemReserved),
-				volumeSizes:            serializeVolumeSizes(resolvedBlockDeviceMappings),
+				volumeSizes:            volumeSizes,
 				// If we're dealing with reserved instances, there's only going to be a single instance per group. This invariant
 				// is due to reservation IDs not being shared across instance types. Because of this, we don't need to worry about
 				// ordering in this string.
