@@ -659,6 +659,7 @@ func (p *DefaultProvider) updateUnavailableOfferingsCache(
 		})
 
 		if subnet := lo.FromPtr(overrides.SubnetId); awserrors.IsInsufficientFreeAddressesInSubnet(err) && subnet != "" {
+			log.FromContext(ctx).WithValues("subnet-id", subnet, "zone", zone, "ttl", awscache.UnavailableOfferingsTTL).Info("marking subnet unavailable, it has no free IP addresses")
 			p.unavailableOfferings.MarkSubnetUnavailable(subnet)
 			// When a Subnet is ICEd we update the subnet provider's availableIPAddressCache to ensure
 			// this subnet is sorted last for future launches

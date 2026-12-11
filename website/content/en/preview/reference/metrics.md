@@ -988,6 +988,26 @@ Number of times the Consolidation algorithm has reached a timeout. Labeled by co
     - `single` — Consolidation that considers removing a single node.
     - `empty` — Consolidation that removes empty nodes.
 
+## Subnets Metrics
+
+### `karpenter_subnets_usable_ip_addresses`
+Usable IPv4 addresses in a subnet selected by an EC2NodeClass, derived from its CIDR minus the 5 addresses AWS reserves.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `subnet_id` — The ID of the subnet, e.g. `subnet-0123456789abcdef0`.
+  - `zone` — The availability zone of the subnet, e.g. `us-west-2a`.
+  - `zone_id` — The availability zone ID of the subnet, e.g. `usw2-az1`.
+
+### `karpenter_subnets_available_ip_addresses`
+Available IPv4 addresses in a subnet selected by an EC2NodeClass, as last read from EC2 minus addresses Karpenter expects in-flight launches to consume.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `subnet_id` — The ID of the subnet, e.g. `subnet-0123456789abcdef0`.
+  - `zone` — The availability zone of the subnet, e.g. `us-west-2a`.
+  - `zone_id` — The availability zone ID of the subnet, e.g. `usw2-az1`.
+
 ## Scheduler Metrics
 
 ### `karpenter_scheduler_unschedulable_pods_count`
