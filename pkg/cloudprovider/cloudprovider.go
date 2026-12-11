@@ -22,10 +22,12 @@ import (
 	"time"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
@@ -56,6 +58,7 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instancetype"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/nvidiadra"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/placementgroup"
+	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/securitygroup"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -73,12 +76,14 @@ type CloudProvider struct {
 	securityGroupProvider       securitygroup.Provider
 	capacityReservationProvider capacityreservation.Provider
 	placementGroupProvider      placementgroup.Provider
+	rootVolumeProvider          rootvolume.Provider
 	instanceTypeStore           *nodeoverlay.InstanceTypeStore
 	nvidiaDRAProvider           nvidiadra.Provider
 	efaDRAProvider              efadra.Provider
 	legacyRepairPolicies        bool
 	rebootForRepair             bool
 	caBundle                    *string
+	clk                         clock.Clock
 }
 
 func New(
@@ -90,6 +95,7 @@ func New(
 	securityGroupProvider securitygroup.Provider,
 	capacityReservationProvider capacityreservation.Provider,
 	placementGroupProvider placementgroup.Provider,
+	rootVolumeProvider rootvolume.Provider,
 	store *nodeoverlay.InstanceTypeStore,
 	caBundle *string,
 	opts ...Option,
@@ -102,11 +108,13 @@ func New(
 		securityGroupProvider:       securityGroupProvider,
 		capacityReservationProvider: capacityReservationProvider,
 		placementGroupProvider:      placementGroupProvider,
+		rootVolumeProvider:          rootVolumeProvider,
 		recorder:                    recorder,
 		instanceTypeStore:           store,
 		nvidiaDRAProvider:           nvidiadra.NewDefaultProvider(),
 		efaDRAProvider:              efadra.NewDefaultProvider(),
 		caBundle:                    caBundle,
+		clk:                         clock.RealClock{},
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -127,6 +135,11 @@ func WithLegacyRepairPolicies(enabled bool) Option {
 // WithRebootForRepair makes the reboot-clearable repair policies reboot the node in place instead of replacing it.
 func WithRebootForRepair(enabled bool) Option {
 	return func(c *CloudProvider) { c.rebootForRepair = enabled }
+}
+
+// WithClock sets the clock that times how long AMI drift waits for an unknown in-place upgrade result.
+func WithClock(clk clock.Clock) Option {
+	return func(c *CloudProvider) { c.clk = clk }
 }
 
 // Create a NodeClaim given the constraints.
@@ -315,40 +328,75 @@ func (c *CloudProvider) Reboot(ctx context.Context, nodeClaim *karpv1.NodeClaim,
 		return fmt.Errorf("getting instance ID, %w", err)
 	}
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("id", id))
+	// Core only reboots a drifted NodeClaim when GetDriftStatus asked to resolve its AMI drift in place.
+	if cond := nodeClaim.StatusConditions().Get(karpv1.ConditionTypeDisruptionReason); cond.IsTrue() && cond.Reason == string(karpv1.DisruptionReasonDrifted) {
+		return c.replaceRootVolume(ctx, nodeClaim, id, operationID)
+	}
 	return c.instanceProvider.Reboot(ctx, id, operationID)
+}
+
+func (c *CloudProvider) replaceRootVolume(ctx context.Context, nodeClaim *karpv1.NodeClaim, id string, operationID string) error {
+	nodeClass, err := c.resolveNodeClassFromNodeClaim(ctx, nodeClaim)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return cloudprovider.NewNodeRebootFailedError(fmt.Errorf("resolving nodeclass, %w", err))
+		}
+		return fmt.Errorf("resolving nodeclass, %w", err)
+	}
+	// The drain can end long after GetDriftStatus decided, so the drift is checked again before acting on it.
+	driftStatus, err := c.driftStatus(ctx, nodeClaim, nodeClass)
+	switch {
+	// A retry after a restart joins the running task, which reboots the instance.
+	case cloudprovider.IsDriftOperationInProgressError(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("checking drift, %w", err)
+	// The drift is already resolved, so a plain reboot completes the reboot without replacing the root volume.
+	case driftStatus.Action == cloudprovider.NoOp:
+		return c.instanceProvider.Reboot(ctx, id, operationID)
+	// The node is already drained, so failing the reboot deletes the NodeClaim and provisioning replaces it.
+	case driftStatus.Action != cloudprovider.Reboot:
+		return cloudprovider.NewNodeRebootFailedError(serrors.Wrap(fmt.Errorf("drift can no longer be resolved in place"), "reason", driftStatus.Reason))
+	}
+	imageID, err := c.resolveAMI(ctx, nodeClaim, nodeClass)
+	if err != nil {
+		return fmt.Errorf("resolving ami, %w", err)
+	}
+	tags, err := utils.GetTags(nodeClass, nodeClaim, options.FromContext(ctx).ClusterName)
+	if err != nil {
+		return cloudprovider.NewNodeRebootFailedError(err)
+	}
+	_, err = c.rootVolumeProvider.Replace(ctx, id, imageID, operationID, tags)
+	return err
 }
 
 func (c *CloudProvider) DisruptionReasons() []karpv1.DisruptionReason {
 	return nil
 }
 
-func (c *CloudProvider) IsDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim) (cloudprovider.DriftReason, error) {
+func (c *CloudProvider) GetDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim) (cloudprovider.DriftStatus, error) {
 	// Not needed when GetInstanceTypes removes nodepool dependency
 	nodePoolName, ok := nodeClaim.Labels[karpv1.NodePoolLabelKey]
 	if !ok {
-		return "", nil
+		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
 	}
 	nodePool := &karpv1.NodePool{}
 	if err := c.kubeClient.Get(ctx, types.NamespacedName{Name: nodePoolName}, nodePool); err != nil {
-		return "", client.IgnoreNotFound(err)
+		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, client.IgnoreNotFound(err)
 	}
 	if nodePool.Spec.Template.Spec.NodeClassRef == nil {
-		return "", nil
+		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
 	}
 	nodeClass, err := c.resolveNodeClassFromNodePool(ctx, nodePool)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// We can't determine the drift status for the NodeClaim if we can no longer resolve the NodeClass
 			c.recorder.Publish(cloudproviderevents.NodePoolFailedToResolveNodeClass(nodePool))
-			return "", nil
+			return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
 		}
-		return "", fmt.Errorf("resolving nodeclass, %w", err)
+		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, fmt.Errorf("resolving nodeclass, %w", err)
 	}
-	driftReason, err := c.isNodeClassDrifted(ctx, nodeClaim, nodeClass)
-	if err != nil {
-		return "", err
-	}
-	return driftReason, nil
+	return c.driftStatus(ctx, nodeClaim, nodeClass)
 }
 
 // Name returns the CloudProvider implementation name.
@@ -372,7 +420,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     instancestatus.UnhealthyThreshold,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		// Supported Kubelet Node Conditions
 		//
@@ -386,7 +434,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			// exists so repair is never the unbounded (~19-day) drain hang that a nil NodeClaim TerminationGracePeriod
 			// would otherwise permit.
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          corev1.NodeReady,
@@ -394,7 +442,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		// Support Node Monitoring Agent Conditions
 		//
@@ -410,7 +458,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `.*XID(46|48|54|62|63|95|109|110|119|120|136|140|143|155|156|158).*`,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.RebootNode, cloudprovider.ReplaceNode),
+			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.Reboot, cloudprovider.Replace),
 		},
 		{
 			ConditionType:          "AcceleratedHardwareReady",
@@ -418,7 +466,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `.*XID(46|48|54|62|63|95|109|110|119|120|136|140|143|155|156|158).*`,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.RebootNode, cloudprovider.ReplaceNode),
+			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.Reboot, cloudprovider.Replace),
 		},
 		{
 			// NMA reports these only after its own window (a hung driver, or a fabric Fabric Manager never trained), and
@@ -429,7 +477,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `^(NvidiaDriverUnresponsive|FabricManagerNotStarted)$`,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.RebootNode, cloudprovider.ReplaceNode),
+			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.Reboot, cloudprovider.Replace),
 		},
 		{
 			ConditionType:          "AcceleratedHardwareReady",
@@ -437,7 +485,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `^(NvidiaDriverUnresponsive|FabricManagerNotStarted)$`,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.RebootNode, cloudprovider.ReplaceNode),
+			Action:                 lo.Ternary(c.rebootForRepair, cloudprovider.Reboot, cloudprovider.Replace),
 		},
 		{
 			// Fatal / uncorrectable GPU errors — replace fast, a reboot would only waste time on dead hardware.
@@ -446,7 +494,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `.*XID(64|74|79|142|151).*`,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "AcceleratedHardwareReady",
@@ -454,7 +502,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `.*XID(64|74|79|142|151).*`,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(5 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			// DCGM health check failures are not repaired, matching managed node groups. The repair policy schema has no
@@ -466,7 +514,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `^DCGM`,
 			TolerationDuration:     time.Duration(math.MaxInt64),
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "AcceleratedHardwareReady",
@@ -474,7 +522,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            `^DCGM`,
 			TolerationDuration:     time.Duration(math.MaxInt64),
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			// Default fallback (empty ReasonRegex, the only one allowed per policy set): an unrecognized GPU fault is
@@ -483,7 +531,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ConditionStatus:        corev1.ConditionFalse,
 			TolerationDuration:     10 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "StorageReady",
@@ -491,7 +539,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "StorageReady",
@@ -499,7 +547,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "NetworkingReady",
@@ -507,7 +555,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "NetworkingReady",
@@ -515,7 +563,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "KernelReady",
@@ -523,7 +571,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "KernelReady",
@@ -531,7 +579,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "ContainerRuntimeReady",
@@ -539,7 +587,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 		{
 			ConditionType:          "ContainerRuntimeReady",
@@ -547,7 +595,7 @@ func (c *CloudProvider) RepairPolicies() []cloudprovider.RepairPolicy {
 			ReasonRegex:            ".*",
 			TolerationDuration:     30 * time.Minute,
 			TerminationGracePeriod: lo.ToPtr(10 * time.Minute),
-			Action:                 cloudprovider.ReplaceNode,
+			Action:                 cloudprovider.Replace,
 		},
 	}
 }
@@ -726,43 +774,43 @@ var legacyRepairPolicies = []cloudprovider.RepairPolicy{
 		ConditionType:      corev1.NodeReady,
 		ConditionStatus:    corev1.ConditionFalse,
 		TolerationDuration: 30 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 	{
 		ConditionType:      corev1.NodeReady,
 		ConditionStatus:    corev1.ConditionUnknown,
 		TolerationDuration: 30 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 	// Support Node Monitoring Agent Conditions
 	{
 		ConditionType:      "AcceleratedHardwareReady",
 		ConditionStatus:    corev1.ConditionFalse,
 		TolerationDuration: 10 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 	{
 		ConditionType:      "StorageReady",
 		ConditionStatus:    corev1.ConditionFalse,
 		TolerationDuration: 30 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 	{
 		ConditionType:      "NetworkingReady",
 		ConditionStatus:    corev1.ConditionFalse,
 		TolerationDuration: 30 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 	{
 		ConditionType:      "KernelReady",
 		ConditionStatus:    corev1.ConditionFalse,
 		TolerationDuration: 30 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 	{
 		ConditionType:      "ContainerRuntimeReady",
 		ConditionStatus:    corev1.ConditionFalse,
 		TolerationDuration: 30 * time.Minute,
-		Action:             cloudprovider.ReplaceNode,
+		Action:             cloudprovider.Replace,
 	},
 }

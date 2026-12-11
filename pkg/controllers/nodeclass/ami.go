@@ -70,6 +70,10 @@ func (a *AMI) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) (reconc
 		log.FromContext(ctx).WithValues("ids", uniqueAMIs).V(1).Info("discovered amis")
 	}
 
+	// The in-place upgrade reconciler updates each AMI's result from the last one, so it carries over.
+	inPlaceUpgrades := lo.SliceToMap(nodeClass.Status.AMIs, func(ami v1.AMI) (string, *v1.InPlaceUpgrade) {
+		return ami.ID, ami.InPlaceUpgrade
+	})
 	nodeClass.Status.AMIs = lo.Map(amis, func(ami amifamily.AMI, _ int) v1.AMI {
 		reqs := lo.Map(ami.Requirements.NodeSelectorRequirements(), func(item karpv1.NodeSelectorRequirementWithMinValues, _ int) corev1.NodeSelectorRequirement {
 			return corev1.NodeSelectorRequirement{
@@ -86,10 +90,11 @@ func (a *AMI) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) (reconc
 			return reqs[i].Key < reqs[j].Key
 		})
 		return v1.AMI{
-			Name:         ami.Name,
-			ID:           ami.AmiID,
-			Deprecated:   ami.Deprecated,
-			Requirements: reqs,
+			Name:           ami.Name,
+			ID:             ami.AmiID,
+			Deprecated:     ami.Deprecated,
+			Requirements:   reqs,
+			InPlaceUpgrade: inPlaceUpgrades[ami.AmiID],
 		}
 	})
 

@@ -25,10 +25,12 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/version"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
+	"github.com/aws/karpenter-provider-aws/pkg/controllers/nodeclass"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -826,5 +828,32 @@ var _ = Describe("NodeClass AMI Status Controller", func() {
 			// Since all AMIs discovered are non deprecated, the status conditions should remove AMIsDeprecated and only set AMIsReady
 			Expect(nodeClass.StatusConditions().IsTrue(v1.ConditionTypeAMIsReady)).To(BeTrue())
 		})
+	})
+	It("should carry over each AMI's in-place upgrade result by AMI ID", func() {
+		nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{Tags: map[string]string{"*": "*"}}}
+		image := func(name string, arch ec2types.ArchitectureValues) ec2types.Image {
+			return ec2types.Image{
+				Name:         aws.String(name),
+				ImageId:      aws.String("ami-" + name),
+				CreationDate: aws.String(time.Now().Format(time.RFC3339)),
+				Architecture: arch,
+				Tags:         []ec2types.Tag{{Key: aws.String("Name"), Value: aws.String(name)}},
+				State:        ec2types.ImageStateAvailable,
+			}
+		}
+		awsEnv.EC2API.DescribeImagesOutput.Set(&ec2.DescribeImagesOutput{Images: []ec2types.Image{
+			image("amd64", ec2types.ArchitectureValuesX8664),
+			image("arm64", ec2types.ArchitectureValuesArm64),
+		}})
+		inPlaceUpgrade := &v1.InPlaceUpgrade{Supported: lo.ToPtr(true), LastTransitionTime: metav1.NewTime(awsEnv.Clock.Now())}
+		nodeClass.Status.AMIs = []v1.AMI{
+			{ID: "ami-amd64", InPlaceUpgrade: inPlaceUpgrade},
+			{ID: "ami-gone", InPlaceUpgrade: &v1.InPlaceUpgrade{Supported: lo.ToPtr(false), Reason: v1.InPlaceUpgradeReasonProductCodes}},
+		}
+		_, err := nodeclass.NewAMIReconciler(awsEnv.Clock, awsEnv.AMIProvider).Reconcile(ctx, nodeClass)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(lo.SliceToMap(nodeClass.Status.AMIs, func(ami v1.AMI) (string, *v1.InPlaceUpgrade) {
+			return ami.ID, ami.InPlaceUpgrade
+		})).To(Equal(map[string]*v1.InPlaceUpgrade{"ami-amd64": inPlaceUpgrade, "ami-arm64": nil}))
 	})
 })
