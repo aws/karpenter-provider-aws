@@ -19,6 +19,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/onsi/ginkgo/v2"
 	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +49,7 @@ import (
 	ssmp "github.com/aws/karpenter-provider-aws/pkg/providers/ssm"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/subnet"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/version"
+	"github.com/aws/karpenter-provider-aws/pkg/test/registration"
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
 
 	coretest "sigs.k8s.io/karpenter/pkg/test"
@@ -56,7 +58,6 @@ import (
 )
 
 func init() {
-	karpv1.NormalizedLabels = lo.Assign(karpv1.NormalizedLabels, map[string]string{"topology.ebs.csi.aws.com/zone": corev1.LabelTopologyZone})
 	coretest.SetDefaultNodeClassType(&v1.EC2NodeClass{})
 }
 
@@ -116,7 +117,11 @@ type Environment struct {
 	CELEnvironment              *kubeletcel.CELEnvironment
 }
 
+// NewEnvironment registers the AWS label options and tag keys for the calling suite, as the controller's main does,
+// and builds the fake AWS environment. Call it from a Ginkgo setup node: the registration is undone on its cleanup.
 func NewEnvironment(ctx context.Context, env *coretest.Environment) *Environment {
+	registration.Register(ginkgo.GinkgoTB(), v1.LabelOptions(), v1.DefaultTagKeys())
+
 	// Mock
 	clock := clock.NewFakeClock(time.Now())
 	store := nodeoverlay.NewInstanceTypeStore()

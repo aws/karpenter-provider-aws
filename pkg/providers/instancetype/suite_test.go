@@ -55,6 +55,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
+	"sigs.k8s.io/karpenter/pkg/labels"
+	"sigs.k8s.io/karpenter/pkg/labels/labelstest"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state/prediction"
@@ -76,6 +78,7 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instancetype/offering"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/placementgroup"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
+	"github.com/aws/karpenter-provider-aws/pkg/test/registration"
 )
 
 var ctx context.Context
@@ -238,6 +241,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			corev1.LabelArchStable:         "amd64",
 			karpv1.CapacityTypeLabelKey:    "on-demand",
 			// Well Known to AWS
+			v1.LabelNodeClass:                            nodeClass.Name,
 			v1.LabelInstanceTenancy:                      "default",
 			v1.LabelInstanceHypervisor:                   "nitro",
 			v1.LabelInstanceEncryptionInTransitSupported: "true",
@@ -274,7 +278,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 		}
 
 		// Ensure that we're exercising all well known labels
-		Expect(lo.Keys(nodeSelector)).To(ContainElements(append(karpv1.WellKnownLabels.Difference(sets.New(
+		Expect(lo.Keys(nodeSelector)).To(ContainElements(append(labels.WellKnown().Difference(sets.New(
 			// TODO: add back to test with a preconfigured reserved instance type
 			v1.LabelCapacityReservationID,
 			v1.LabelCapacityReservationType,
@@ -282,7 +286,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			// Placement group labels are only present when a placement group is configured on the NodeClass
 			v1.LabelPlacementGroupID,
 			v1.LabelPlacementGroupPartition,
-		)).UnsortedList(), lo.Keys(karpv1.NormalizedLabels)...)))
+		)).UnsortedList(), lo.Keys(labels.Aliases())...)))
 
 		var pods []*corev1.Pod
 		for key, value := range nodeSelector {
@@ -306,6 +310,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			corev1.LabelArchStable:         "amd64",
 			karpv1.CapacityTypeLabelKey:    "on-demand",
 			// Well Known to AWS
+			v1.LabelNodeClass:                            nodeClass.Name,
 			v1.LabelInstanceTenancy:                      "default",
 			v1.LabelInstanceHypervisor:                   "nitro",
 			v1.LabelInstanceEncryptionInTransitSupported: "true",
@@ -339,7 +344,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 		// Ensure that we're exercising all well known labels except for the accelerator, capacity reservation, and placement group labels
 		Expect(lo.Keys(nodeSelector)).To(ContainElements(
 			append(
-				karpv1.WellKnownLabels.Difference(sets.New(
+				labels.WellKnown().Difference(sets.New(
 					v1.LabelCapacityReservationID,
 					v1.LabelCapacityReservationType,
 					v1.LabelCapacityReservationInterruptible,
@@ -349,7 +354,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 					v1.LabelPlacementGroupID,
 					v1.LabelPlacementGroupPartition,
 					corev1.LabelWindowsBuild,
-				)).UnsortedList(), lo.Keys(karpv1.NormalizedLabels)...)))
+				)).UnsortedList(), lo.Keys(labels.Aliases())...)))
 
 		pod := coretest.UnschedulablePod(coretest.PodOptions{NodeSelector: nodeSelector})
 		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
@@ -368,6 +373,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			corev1.LabelArchStable:         "amd64",
 			karpv1.CapacityTypeLabelKey:    "on-demand",
 			// Well Known to AWS
+			v1.LabelNodeClass:                            nodeClass.Name,
 			v1.LabelInstanceTenancy:                      "default",
 			v1.LabelInstanceHypervisor:                   "nitro",
 			v1.LabelInstanceEncryptionInTransitSupported: "true",
@@ -396,7 +402,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 		}
 
 		// Ensure that we're exercising all well known labels except for the gpu, nvme, capacity reservation, and placement group labels
-		expectedLabels := append(karpv1.WellKnownLabels.Difference(sets.New(
+		expectedLabels := append(labels.WellKnown().Difference(sets.New(
 			v1.LabelCapacityReservationID,
 			v1.LabelCapacityReservationType,
 			v1.LabelCapacityReservationInterruptible,
@@ -409,7 +415,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			v1.LabelPlacementGroupID,
 			v1.LabelPlacementGroupPartition,
 			corev1.LabelWindowsBuild,
-		)).UnsortedList(), lo.Keys(karpv1.NormalizedLabels)...)
+		)).UnsortedList(), lo.Keys(labels.Aliases())...)
 		Expect(lo.Keys(nodeSelector)).To(ContainElements(expectedLabels))
 
 		pod := coretest.UnschedulablePod(coretest.PodOptions{NodeSelector: nodeSelector})
@@ -1081,10 +1087,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 	Context("Additional On-Demand Class Capacity Types", func() {
 		const onDemandAlt = "on-demand-alt"
 		BeforeEach(func() {
-			Expect(corecloudprovider.SetCapacityTypeClassResolver(corecloudprovider.DefaultCapacityTypeClasses.With(corecloudprovider.CapacityTypeClasses{
-				onDemandAlt: corecloudprovider.CapacityTypeClassOnDemand,
-			}))).To(Succeed())
-			DeferCleanup(coretest.ResetCapacityTypeClasses)
+			registration.OnDemandClassCapacityTypes(onDemandAlt)
 		})
 		It("should allow the capacity type on instance types that support on-demand", func() {
 			instanceTypes, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
@@ -1103,6 +1106,8 @@ var _ = Describe("InstanceTypeProvider", func() {
 			}
 		})
 		It("should not allow the capacity type unless it's registered", func() {
+			// Undo the BeforeEach's registration: the AWS label options without the capacity type, and no resolver.
+			labelstest.Register(GinkgoTB(), v1.LabelOptions()...)
 			coretest.ResetCapacityTypeClasses()
 			instanceTypes, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
 			Expect(err).To(BeNil())

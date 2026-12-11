@@ -54,6 +54,7 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instance"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/launchtemplate"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
+	"github.com/aws/karpenter-provider-aws/pkg/test/registration"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -211,10 +212,7 @@ var _ = Describe("InstanceProvider", func() {
 	})
 	It("should mark an ICE'd additional on-demand class capacity type unavailable without marking on-demand", func() {
 		const onDemandAlt = "on-demand-alt"
-		Expect(corecloudprovider.SetCapacityTypeClassResolver(corecloudprovider.DefaultCapacityTypeClasses.With(corecloudprovider.CapacityTypeClasses{
-			onDemandAlt: corecloudprovider.CapacityTypeClassOnDemand,
-		}))).To(Succeed())
-		DeferCleanup(coretest.ResetCapacityTypeClasses)
+		registration.OnDemandClassCapacityTypes(onDemandAlt)
 		Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
 		Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
 		nodeClaim.Spec.Requirements = []karpv1.NodeSelectorRequirementWithMinValues{

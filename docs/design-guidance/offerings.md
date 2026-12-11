@@ -482,7 +482,7 @@ the rule.
 #### Documentation and tests
 
 - **T1: Discoverability.** New NodeClass fields have godoc/CRD descriptions. New labels are added to
-  the website's label reference and, if the value set is closed, to `WellKnownValuesForRequirements`.
+  the website's label reference and, if the value set is closed, to the option's `KnownValues`.
 - **T2: Negative coverage.** Tests cover the unavailable/incompatible path and the unconstrained
   launch-time default, not just the happy path. If the option affects offerings, tests resolve
   offerings for NodeClasses that differ only in that option against a shared cache, in both orders,
@@ -495,7 +495,7 @@ The touchpoints a new option typically hits. Not every option needs all of them.
 | Step | Where | Notes |
 |---|---|---|
 | 1. API surface | `pkg/apis/v1/ec2nodeclass.go` | NodeClass field, CEL validation, defaulting. New fields are hashed by default; `hash:"ignore"` opts out, so changing the field won't drift existing nodes. |
-| 2. Label registration | `pkg/apis/v1/labels.go` | Add to `WellKnownLabels`. For a closed value set, also add to `karpv1.WellKnownValuesForRequirements` so NodePool/NodeClaim CEL validation rejects typos. |
+| 2. Label registration | `pkg/apis/v1/labels.go` | Declare the label var with a `// +labels:bound` marker and add one option for it to `awsOptions()`. For a closed value set, set `KnownValues`, which runtime validation uses to reject typos; it's Go-only and never emitted to CEL. Run `make verify` to regenerate the CRDs' label rules. |
 | 3. Instance type requirements | `computeRequirements` in `pkg/providers/instancetype/types.go` | Advertise the union of all offering values, or `DoesNotExist`. |
 | 4. Offerings | new `OfferingResolver` in `pkg/providers/instancetype/offering/`, registered on the provider | **Only needed for dependent options, which apply to a subset of offerings.** An independent option like instance tenancy never appears in offerings. Set `Requirements`, `Price`, `Available`, `Compatible` (`true` unless the NodeClass can't launch it), and any capacity/overhead override. Resolvers must be deterministic and cheap. |
 | 5. Offering cache key | `newCacheKeyBuilder` in `base_resolver.go` | **Every input a resolver or compatibility check reads must be in the cache key**, or offerings computed for one NodeClass will be served to another. |

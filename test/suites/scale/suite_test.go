@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/scale"
 
@@ -28,7 +29,7 @@ import (
 func TestScale(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		scale.Env = aws.NewEnvironment(t)
+		scale.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 		scale.Env.ExpectPrefixDelegationEnabled()
 		SetDefaultEventuallyTimeout(time.Hour)
 	})

@@ -19,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/legacyrepair"
 
@@ -29,7 +30,7 @@ import (
 func TestLegacyRepair(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		legacyrepair.Env = aws.NewEnvironment(t)
+		legacyrepair.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 		// Set once for the suite: each spec's BeforeEach persists the current settings, so AfterEach keeps the override
 		legacyrepair.Env.ExpectSettingsOverridden(corev1.EnvVar{Name: "LEGACY_NODE_REPAIR", Value: "true"})
 	})

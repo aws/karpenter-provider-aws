@@ -48,6 +48,7 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/aws/karpenter-provider-aws/kwok/strategy"
+	awsv1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/errors"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/instancetype"
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
@@ -885,7 +886,7 @@ func (c *Client) DeleteLaunchTemplate(_ context.Context, input *ec2.DeleteLaunch
 
 func (c *Client) toNode(ctx context.Context, instance ec2types.Instance) *corev1.Node {
 	nodePoolNameTag, _ := lo.Find(instance.Tags, func(t ec2types.Tag) bool {
-		return lo.FromPtr(t.Key) == v1.NodePoolLabelKey
+		return lo.FromPtr(t.Key) == awsv1.NodePoolTagKey
 	})
 	subnet := lo.Must(lo.Find(c.subnets, func(s ec2types.Subnet) bool {
 		return lo.FromPtr(s.SubnetId) == lo.FromPtr(instance.SubnetId)

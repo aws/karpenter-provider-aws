@@ -51,7 +51,7 @@ require (
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730
-	sigs.k8s.io/karpenter v1.15.1-0.20261113235954-05e212f98405
+	sigs.k8s.io/karpenter v1.15.1-0.20261124203441-748b37cd5562
 	sigs.k8s.io/yaml v1.6.0
 )
 
@@ -156,3 +156,5 @@ require (
 )
 
 replace github.com/google/cel-go v0.31.0 => cel.dev/cel-go v0.31.0
+
+replace sigs.k8s.io/karpenter => github.com/jmdeal/karpenter v0.0.0-20261129002523-c9b9831047f6

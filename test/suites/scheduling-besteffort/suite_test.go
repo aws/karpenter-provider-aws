@@ -19,6 +19,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	environmentaws "github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/scheduling"
 
@@ -29,7 +30,7 @@ import (
 func TestSchedulingBestEffort(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		scheduling.Env = environmentaws.NewEnvironment(t)
+		scheduling.Env = environmentaws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		scheduling.Env.Stop()
