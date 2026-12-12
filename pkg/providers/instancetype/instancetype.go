@@ -21,7 +21,6 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
 	"github.com/aws/karpenter-provider-aws/pkg/providers/arczonalshift"
@@ -47,7 +46,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
-	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -83,14 +81,10 @@ type NodeClass interface {
 type Provider interface {
 	Get(context.Context, NodeClass, ec2types.InstanceType) (*cloudprovider.InstanceType, error)
 	List(context.Context, NodeClass) ([]*cloudprovider.InstanceType, error)
+	ListWithCELWarning(context.Context, NodeClass) ([]*cloudprovider.InstanceType, string, error)
 	FilterForNodeClass(context.Context, []*cloudprovider.InstanceType, NodeClass) []*cloudprovider.InstanceType
-	// ValidateKubeletExpressions evaluates the NodeClass' kubelet CEL expressions against every known instance
-	// type and returns an error describing the first per-instance-type evaluation failure. A compile-only check
-	// cannot catch these because the instance-type variables aren't known until an instance type is in hand.
-	ValidateKubeletExpressions(context.Context, NodeClass) error
-	// ValidateBlockDeviceMappingExpressions evaluates the NodeClass' CEL volumeSize values against every known
-	// instance type, returning the first evaluation failure.
-	ValidateBlockDeviceMappingExpressions(context.Context, NodeClass) error
+	// ValidateNodeClassExpressions requires at least one known instance type to resolve all CEL expressions.
+	ValidateNodeClassExpressions(context.Context, NodeClass) error
 }
 
 type DefaultProvider struct {
@@ -164,29 +158,42 @@ func NewDefaultProvider(
 	return p
 }
 
-//nolint:gocyclo
+type instanceTypeList struct {
+	types      []*cloudprovider.InstanceType
+	celWarning string
+}
+
 func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, error) {
+	instanceTypes, _, err := p.ListWithCELWarning(ctx, nodeClass)
+	return instanceTypes, err
+}
+
+// ListWithCELWarning returns a warning message if CEL evaluation excluded instance types, even if none remain.
+// The warning travels with the cached list so every NodePool sharing the result can report it.
+//
+//nolint:gocyclo
+func (p *DefaultProvider) ListWithCELWarning(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, string, error) {
 	p.muInstanceTypesInfo.RLock()
 	p.muInstanceTypesOfferings.RLock()
 	defer p.muInstanceTypesInfo.RUnlock()
 	defer p.muInstanceTypesOfferings.RUnlock()
 
 	if len(p.instanceTypesInfo) == 0 {
-		return nil, fmt.Errorf("no instance types found")
+		return nil, "", fmt.Errorf("no instance types found")
 	}
 	if len(p.instanceTypesOfferings) == 0 {
-		return nil, fmt.Errorf("no instance types offerings found")
+		return nil, "", fmt.Errorf("no instance types offerings found")
 	}
 	if len(nodeClass.ZoneInfo()) == 0 {
-		return nil, fmt.Errorf("no subnets found")
+		return nil, "", fmt.Errorf("no subnets found")
 	}
 
 	key := p.cacheKey(nodeClass)
-	var instanceTypes []*cloudprovider.InstanceType
+	var result instanceTypeList
 	if item, ok := p.instanceTypesCache.Get(key); ok {
 		// Ensure what's returned from this function is a shallow-copy of the slice (not a deep-copy of the data itself)
 		// so that modifications to the ordering of the data don't affect the original
-		instanceTypes = item.([]*cloudprovider.InstanceType)
+		result = item.(instanceTypeList)
 	} else {
 		item, err, _ := p.instanceTypesGroup.Do(key, func() (any, error) {
 			// Another caller may have populated the cache while we were waiting to start the build
@@ -194,17 +201,16 @@ func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*clo
 				return item, nil
 			}
 			// The build runs on behalf of every caller sharing this key, so it shouldn't be canceled with the first one
-			its, err := p.buildInstanceTypes(context.WithoutCancel(ctx), nodeClass)
-			if err != nil {
-				return nil, err
+			built, err := p.buildInstanceTypes(context.WithoutCancel(ctx), nodeClass)
+			if err == nil {
+				p.instanceTypesCache.SetDefault(key, built)
 			}
-			p.instanceTypesCache.SetDefault(key, its)
-			return its, nil
+			return built, err
 		})
+		result = item.(instanceTypeList)
 		if err != nil {
-			return nil, err
+			return nil, result.celWarning, err
 		}
-		instanceTypes = item.([]*cloudprovider.InstanceType)
 	}
 	// Offerings aren't cached along with the rest of the instance type info because reserved offerings need to have up to
 	// date capacity information. Rather than incurring a cache miss each time an instance is launched into a reserved
@@ -212,28 +218,35 @@ func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*clo
 	// spot offerings are still cached - only reserved offerings are generated each time.
 	return p.offeringProvider.InjectOfferings(
 		ctx,
-		instanceTypes,
+		result.types,
 		p.instanceTypesInfo,
 		nodeClass,
 		p.allZones,
-	), nil
+	), result.celWarning, nil
 }
 
 // buildInstanceTypes resolves every known instance type for the NodeClass. Callers must hold the instance type info
 // and offerings read locks.
-func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, error) {
+func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass NodeClass) (instanceTypeList, error) {
 	parsedKubelet, err := parseKubeletConfig(nodeClass)
 	if err != nil {
-		return nil, err
+		return instanceTypeList{}, err
 	}
-	// Return resolution failure (e.g. a kubelet CEL expression that can't be evaluated for this instance type),
-	// but skip the instance types the resolver excluded - those are a deliberate choice not to offer an
-	// instance type, not a failure to resolve one.
+	// Per-instance-type CEL failures exclude that type. Other resolver errors remain fatal.
 	instanceTypes := make([]*cloudprovider.InstanceType, 0, len(p.instanceTypesInfo))
+	var resolutionErr error
+	var excluded int
 	for name := range p.instanceTypesInfo {
 		it, err := p.get(ctx, nodeClass, name, parsedKubelet)
+		if errors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
+			if resolutionErr == nil {
+				resolutionErr = err
+			}
+			excluded++
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return instanceTypeList{}, err
 		}
 		// A nil instance type with no error is the Resolver declining to offer this one; skip it.
 		if it == nil {
@@ -241,7 +254,14 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 		}
 		instanceTypes = append(instanceTypes, it)
 	}
-	return instanceTypes, nil
+	result := instanceTypeList{types: instanceTypes}
+	if excluded > 0 {
+		result.celWarning = fmt.Sprintf("Excluded %d instance type(s) after NodeClass CEL resolution failures: %v", excluded, resolutionErr)
+	}
+	if len(instanceTypes) == 0 && resolutionErr != nil {
+		return result, resolutionErr
+	}
+	return result, nil
 }
 
 func (p *DefaultProvider) Get(ctx context.Context, nodeClass NodeClass, name ec2types.InstanceType) (*cloudprovider.InstanceType, error) {
@@ -261,7 +281,7 @@ func (p *DefaultProvider) Get(ctx context.Context, nodeClass NodeClass, name ec2
 	}
 	var instanceType *cloudprovider.InstanceType
 	if item, ok := p.instanceTypesCache.Get(p.cacheKey(nodeClass)); ok {
-		instanceType, _ = lo.Find(item.([]*cloudprovider.InstanceType), func(i *cloudprovider.InstanceType) bool {
+		instanceType, _ = lo.Find(item.(instanceTypeList).types, func(i *cloudprovider.InstanceType) bool {
 			return ec2types.InstanceType(i.Name) == name
 		})
 	}
@@ -348,105 +368,40 @@ func (p *DefaultProvider) ENILimits(name string) (amifamily.ENILimits, bool) {
 	return amifamily.ENILimits{DefaultENIs: int(defaultENIs), IPv4PerENI: int(ipsPerENI)}, true
 }
 
-// ValidateKubeletExpressions evaluates the NodeClass' kubelet CEL expressions against every known instance type.
-// It returns the first evaluation failure encountered so the caller can surface it on the NodeClass status,
-// rather than silently misconfiguring nodes at resolution time.
-func (p *DefaultProvider) ValidateKubeletExpressions(ctx context.Context, nodeClass NodeClass) error {
-	kc := nodeClass.KubeletConfiguration()
-	if kc == nil {
-		return nil
-	}
-	// The kubelet config is an open map; parse it once into the typed struct the per-instance-type
-	// evaluators read from, then reuse it for the expression check below. A parse error means there's
-	// nothing to evaluate.
-	parsed, err := v1.ParseKubeletConfig(kc)
-	if err != nil {
-		return nil
-	}
-	// If every kubelet value is a static literal there are no CEL expressions to evaluate, so skip the
-	// per-instance-type loop entirely. The same applies when expressions are gated off -- the validation
-	// controller has already rejected the NodeClass by this point.
-	if !parsed.HasExpressions() || !options.FromContext(ctx).FeatureGates.NodeClassCEL {
-		return nil
-	}
-	p.muInstanceTypesInfo.RLock()
-	defer p.muInstanceTypesInfo.RUnlock()
+// ErrBlockDeviceMappingExpression lets the controller retain the block-device-specific status reason.
+var ErrBlockDeviceMappingExpression = errors.New("block device mapping expression failed")
 
-	if len(p.instanceTypesInfo) == 0 {
-		return ErrInstanceTypesNotHydrated
-	}
-	amiFamily := amifamily.GetAMIFamily(nodeClass.AMIFamily(), &amifamily.Options{})
-	for _, info := range p.instanceTypesInfo {
-		if err := p.evaluateKubeletExpressions(ctx, info, parsed, amiFamily, nodeClass.NetworkInterfaces()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ValidateBlockDeviceMappingExpressions evaluates the NodeClass' volumeSize CEL expressions against every known
-// instance type. It returns the first evaluation failure so the caller can surface it on the NodeClass status,
-// catching what a compile-only check can't: a result below 1 GiB, or an error that only some instance types hit.
-func (p *DefaultProvider) ValidateBlockDeviceMappingExpressions(ctx context.Context, nodeClass NodeClass) error {
-	// Without expressions there is nothing to evaluate. The same applies when expressions are gated off -- the
-	// validation controller has already rejected the NodeClass by this point.
-	if !lo.ContainsBy(nodeClass.BlockDeviceMappings(), func(bdm *v1.BlockDeviceMapping) bool {
-		return bdm != nil && bdm.EBS.HasVolumeSizeExpression()
-	}) || !options.FromContext(ctx).FeatureGates.NodeClassCEL {
+// ValidateNodeClassExpressions checks that at least one instance type satisfies all configured CEL fields together.
+func (p *DefaultProvider) ValidateNodeClassExpressions(ctx context.Context, nodeClass NodeClass) error {
+	if !options.FromContext(ctx).FeatureGates.NodeClassCEL {
 		return nil
 	}
-	p.muInstanceTypesInfo.RLock()
-	defer p.muInstanceTypesInfo.RUnlock()
-
-	if len(p.instanceTypesInfo) == 0 {
-		return ErrInstanceTypesNotHydrated
-	}
-	amiFamily := amifamily.GetAMIFamily(nodeClass.AMIFamily(), &amifamily.Options{})
-	var podsPerCore *int32
-	var maxPods *intstr.IntOrString
-	if kc := nodeClass.KubeletConfiguration(); kc != nil {
-		if parsed, err := v1.ParseKubeletConfig(kc); err == nil {
-			podsPerCore, maxPods = parsed.PodsPerCore, parsed.MaxPods
-		}
-	}
-	for _, info := range p.instanceTypesInfo {
-		// Resolve through the same call Resolve makes, so max_pods holds exactly what it would at resolution time.
-		resolvedMaxPods, err := resolveMaxPods(ctx, p.celEnv, info, maxPods, amiFamily, podsPerCore, nodeClass.NetworkInterfaces())
-		if err != nil {
-			return err
-		}
-		if _, err := amifamily.ResolveBlockDeviceMappings(ctx, p.celEnv, nodeClass.BlockDeviceMappings(), func() (kubeletcel.InstanceTypeVars, error) {
-			return buildCELVars(ctx, info, amiFamily, resolvedMaxPods, podsPerCore, nodeClass.NetworkInterfaces()), nil
-		}); err != nil {
-			return serrors.Wrap(err, "instance-type", info.InstanceType)
-		}
-	}
-	return nil
-}
-
-// evaluateKubeletExpressions evaluates all CEL expressions in the kubelet configuration against the given
-// instance type's variables and returns an error describing the first expression that fails to evaluate,
-// produces a negative result, or (for maxPods) overflows int32. It is used at validation time to surface
-// per-instance-type evaluation failures that a compile-only check cannot catch. A nil return means every
-// expression evaluated to a usable value for this instance type.
-func (p *DefaultProvider) evaluateKubeletExpressions(ctx context.Context, info ec2types.InstanceTypeInfo, kc *v1.ParsedKubeletConfig, amiFamily amifamily.AMIFamily, networkInterfaces []*v1.NetworkInterface) error {
-	if kc == nil {
-		return nil
-	}
-	// Resolving maxPods evaluates its expression (against the default max_pods, since it can't self-reference)
-	// and range-checks the result, so it doubles as validation of the maxPods field. This is the same call
-	// Resolve makes, so an error here is exactly the error resolution would hit for this instance type.
-	resolvedMaxPods, err := resolveMaxPods(ctx, p.celEnv, info, kc.MaxPods, amiFamily, kc.PodsPerCore, networkInterfaces)
+	parsed, err := parseKubeletConfig(nodeClass)
 	if err != nil {
 		return err
 	}
-	// kubeReserved/systemReserved evaluate against the resolved maxPods. Building those vars is wasted work
-	// when neither field holds an expression to evaluate against it.
-	if !kc.HasResourceExpressions() {
+	if !parsed.HasExpressions() && !lo.ContainsBy(nodeClass.BlockDeviceMappings(), func(bdm *v1.BlockDeviceMapping) bool {
+		return bdm != nil && bdm.EBS.HasVolumeSizeExpression()
+	}) {
 		return nil
 	}
-	reservedVars := buildCELVars(ctx, info, amiFamily, resolvedMaxPods, kc.PodsPerCore, networkInterfaces)
-	return evaluateResourceExpressions(p.celEnv, kc, reservedVars, info)
+	p.muInstanceTypesInfo.RLock()
+	defer p.muInstanceTypesInfo.RUnlock()
+
+	if len(p.instanceTypesInfo) == 0 {
+		return ErrInstanceTypesNotHydrated
+	}
+	var firstFailure error
+	for _, info := range p.instanceTypesInfo {
+		_, err := resolveNodeClassExpressions(ctx, p.celEnv, info, nodeClass, parsed)
+		if !errors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
+			return err
+		}
+		if firstFailure == nil {
+			firstFailure = err
+		}
+	}
+	return fmt.Errorf("no instance type can resolve all NodeClass CEL expressions: %w", firstFailure)
 }
 
 func (p *DefaultProvider) cacheKey(nodeClass NodeClass) string {

@@ -481,9 +481,11 @@ Rounding is always *up*, so a reservation is never smaller than the expression a
 Expressions are validated on the EC2NodeClass and surfaced on the `ValidationSucceeded` status condition. They are not rejected at admission. Validation happens in two stages:
 
 1. **Compile-time**, per expression: the expression must parse, type-check against the available variables, and return an int or double. Failures set reason `KubeletExpressionInvalid`.
-2. **Evaluation-time**, per expression *per known instance type*: the expression must evaluate without error and produce a usable value (non-negative, and within int32 range for `maxPods`). Failures set reason `KubeletExpressionEvaluationFailed`. This stage catches errors that depend on an instance type's actual values, such as a subtraction that only goes negative on small instances.
+2. **Evaluation-time**, per known instance type: all configured expressions must evaluate successfully and produce usable values on the same type. Kubelet values must be non-negative, and `maxPods` must fit in int32. [Volume sizes](#sizing-volumes-per-instance-type-with-cel) must be within the range supported by the EBS volume type.
 
-A NodeClass with a failing expression goes `NotReady` and launches no nodes until it is corrected. Validation confirms that an expression compiles and evaluates, but it cannot tell whether an expression produces the values you *intended*. Ensure to test expressions against your target instance types before applying them to a live cluster.
+Karpenter excludes instance types that fail evaluation or produce an unusable value and emits an `InstanceTypeCELResolutionFailed` Warning event on the NodePool when its EC2NodeClass expressions exclude instance types during instance-type resolution. Provisioning can continue on eligible types that satisfy every expression and the NodePool's scheduling requirements. If no known instance type satisfies every configured expression, the NodeClass fails validation, becomes `NotReady`, and launches no nodes.
+
+Test your expressions against your target instance types before applying them to a live cluster.
 
 ### Eviction Thresholds
 
@@ -1302,6 +1304,8 @@ The `Custom` AMIFamily ships without any default `blockDeviceMappings`.
 
 An EBS device's `volumeSize` may be a quantity or a [CEL](https://cel.dev) expression evaluated for each instance type that returns the volume size in GiB. Expressions require the `NodeClassCEL` feature gate. Available variables are `instance_type`, `vcpus`, `memory_mib`, `default_enis`, `ips_per_eni` and `max_pods`, plus the `min()` and `max()` functions. Results must be between 1 and 59000 and within the range supported by the device's `volumeType` (for example 1-16384 for `gp2`); fractional results are truncated.
 
+If a size expression fails for an instance type, Karpenter excludes that type according to the [CEL validation rules](#validation).
+
 The same resolved size is used for the node's `ephemeral-storage` capacity and the launch template, so instance types resolving to different sizes get different launch templates.
 
 ```yaml
@@ -2089,8 +2093,8 @@ The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet
 | NodeClassCELDisabled                | `spec.kubelet` or `spec.blockDeviceMappings` contains a [CEL expression]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}), but the `NodeClassCEL` feature gate is disabled. |
 | KubeletExpressionInvalid            | A kubelet expression fails to compile or type-check.                                                                                                              |
 | UnsupportedKubeletConfiguration     | `spec.kubelet` sets a field the NodeClass's AMI family doesn't apply. See [AMI Family Support]({{< ref "#ami-family-support" >}}).                               |
-| KubeletExpressionEvaluationFailed   | A kubelet expression fails to evaluate, or produces an unusable value, for at least one known instance type.                                                     |
+| KubeletExpressionEvaluationFailed   | No known instance type satisfies every configured CEL expression, and a kubelet expression failed evaluation or produced an unusable value.                                                     |
 | BlockDeviceMappingExpressionInvalid | A `volumeSize` expression in `spec.blockDeviceMappings` fails to compile or type-check. |
-| BlockDeviceMappingExpressionEvaluationFailed | A `volumeSize` expression fails to evaluate, or produces a size outside the range supported by the device's `volumeType`, for at least one known instance type. |
+| BlockDeviceMappingExpressionEvaluationFailed | No known instance type satisfies every configured CEL expression, and a `volumeSize` expression failed evaluation or produced an unsupported size. |
 
 If a NodeClass is not ready, NodePools that reference it through their `nodeClassRef` will not be considered for scheduling.

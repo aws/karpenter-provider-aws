@@ -1269,6 +1269,24 @@ var _ = Describe("AMIResolver", func() {
 				EBS:        &v1.BlockDevice{VolumeSize: aws.String("vcpus * 50")},
 			}}
 		})
+		It("should produce a launch template for the remaining types when a CEL expression fails", func() {
+			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
+			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
+			listed, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
+			Expect(err).NotTo(HaveOccurred())
+			candidates := lo.Filter(listed, func(it *corecloudprovider.InstanceType, _ int) bool {
+				return it.Name == "m5.large" || it.Name == "m5.xlarge"
+			})
+			Expect(candidates).To(HaveLen(2))
+
+			nodeClass.Spec.BlockDeviceMappings[0].EBS.VolumeSize = aws.String("vcpus == 4 ? 0 : 200")
+			resolver := amifamily.NewDefaultResolver(fake.DefaultRegion, awsEnv.InstanceTypesProvider.ENILimits, awsEnv.CELEnvironment)
+			templates, err := resolver.Resolve(ctx, nodeClass, nodeClaim, candidates, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(templates).To(HaveLen(1))
+			Expect(templates[0].InstanceTypes).To(HaveLen(1))
+			Expect(templates[0].InstanceTypes[0].Name).To(Equal("m5.large"))
+		})
 		It("should give instance types that resolve to different volume sizes distinct launch templates", func() {
 			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
 			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())

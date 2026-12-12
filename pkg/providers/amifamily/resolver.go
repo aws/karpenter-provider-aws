@@ -16,6 +16,7 @@ package amifamily
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -32,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -200,6 +202,8 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 		return nil, fmt.Errorf("parsing kubelet configuration, %w", err)
 	}
 	var resolvedTemplates []*LaunchTemplate
+	var resolutionErr error
+	var excluded int
 	for amiID, instanceTypes := range mappedAMIs {
 		// In order to support reserved ENIs for CNI custom networking setups,
 		// we need to pass down the max-pods calculation to the kubelet.
@@ -264,13 +268,13 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 			// (kubeletcel.ResolveResourceMap) against the same live-EC2-backed ENI lookup used by the
 			// scheduler, so the launch template configures exactly what the scheduler reserved.
 			celVars := func() (kubeletcel.InstanceTypeVars, error) { return celVarsFromInstanceType(it, r.eniLookup) }
-			resolvedKubeReserved, err := r.celEnv.ResolveResourceMap(ctx, kubeReserved, celVars)
+			resolvedKubeReserved, err := r.celEnv.ResolveResourceMap(kubeReserved, celVars)
 			if err != nil {
 				return launchTemplateParams{}, serrors.Wrap(
 					fmt.Errorf("resolving kubeReserved, %w", err),
 					"instance-type", it.Name)
 			}
-			resolvedSystemReserved, err := r.celEnv.ResolveResourceMap(ctx, systemReserved, celVars)
+			resolvedSystemReserved, err := r.celEnv.ResolveResourceMap(systemReserved, celVars)
 			if err != nil {
 				return launchTemplateParams{}, serrors.Wrap(
 					fmt.Errorf("resolving systemReserved, %w", err),
@@ -313,6 +317,13 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 		paramsToInstanceTypes := map[launchTemplateParams][]*cloudprovider.InstanceType{}
 		for _, it := range instanceTypes {
 			params, err := paramsForInstanceType(it)
+			if errors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
+				if resolutionErr == nil {
+					resolutionErr = err
+				}
+				excluded++
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -323,6 +334,12 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 			reservationIDs := strings.Split(params.reservationIDs, ",")
 			resolvedTemplates = append(resolvedTemplates, r.resolveLaunchTemplates(nodeClass, nodeClaim, instanceTypes, capacityType, amiFamily, amiID, params.maxPods, params.efaCount, reservationIDs, params.reservationType, params.reservationInterruptible, options, tenancyType, placementGroupID, placementGroupPartition, deserializeResourceMap(params.resolvedKubeReserved), deserializeResourceMap(params.resolvedSystemReserved), parsedKubelet, enclaveEnabled, paramsToBlockDeviceMappings[params])...)
 		}
+	}
+	if len(resolvedTemplates) == 0 && resolutionErr != nil {
+		return nil, resolutionErr
+	}
+	if excluded > 0 {
+		log.FromContext(ctx).V(1).Info("excluded launch template candidates with NodeClass CEL resolution failures", "count", excluded, "example", resolutionErr.Error())
 	}
 	return resolvedTemplates, nil
 }

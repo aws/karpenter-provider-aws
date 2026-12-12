@@ -38,6 +38,7 @@ import (
 
 	"github.com/aws/karpenter-provider-aws/pkg/apis"
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
+	kubeletcel "github.com/aws/karpenter-provider-aws/pkg/cel"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
 
@@ -246,7 +247,10 @@ func (c *CloudProvider) GetInstanceTypes(ctx context.Context, nodePool *karpv1.N
 		return nil, fmt.Errorf("resolving nodeclass, %w", err)
 	}
 	// TODO, break this coupling
-	instanceTypes, err := c.instanceTypeProvider.List(ctx, nodeClass)
+	instanceTypes, warning, err := c.instanceTypeProvider.ListWithCELWarning(ctx, nodeClass)
+	if warning != "" {
+		c.recorder.Publish(cloudproviderevents.NodePoolInstanceTypeCELResolutionFailed(nodePool, warning))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -586,6 +590,10 @@ func (c *CloudProvider) resolveInstanceTypeFromInstance(ctx context.Context, ins
 		return nil, client.IgnoreNotFound(fmt.Errorf("resolving nodepool, %w", err))
 	}
 	instanceType, err := c.getInstanceType(ctx, nodePool, instance.Type)
+	if stderrors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
+		// Keep existing instances visible to List and Get if their current NodeClass expressions fail.
+		return nil, nil
+	}
 	if err != nil {
 		// If we can't resolve the NodePool, we fall back to not getting instance type info
 		return nil, client.IgnoreNotFound(fmt.Errorf("resolving instance type, %w", err))
