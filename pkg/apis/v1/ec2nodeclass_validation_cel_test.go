@@ -1168,6 +1168,36 @@ var _ = Describe("CEL/Validation", func() {
 			Entry("70369G", "70369G", false),
 			Entry("71T", "71T", false),
 		)
+		DescribeTable("should validate VolumeType",
+			func(volumeType string, iops *int64, valid bool) {
+				nc.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
+					DeviceName: aws.String("map-device-1"),
+					EBS: &v1.BlockDevice{
+						VolumeSize: aws.String("500Gi"),
+						VolumeType: aws.String(volumeType),
+						IOPS:       iops,
+					},
+				}}
+				if valid {
+					Expect(env.Client.Create(ctx, nc)).To(Succeed())
+				} else {
+					Expect(env.Client.Create(ctx, nc)).ToNot(Succeed())
+				}
+			},
+			Entry("standard", "standard", nil, true),
+			Entry("gp2", "gp2", nil, true),
+			Entry("gp3", "gp3", nil, true),
+			Entry("gp3a", "gp3a", nil, true),
+			Entry("io1 with iops", "io1", aws.Int64(3000), true),
+			Entry("io2 with iops", "io2", aws.Int64(3000), true),
+			Entry("io2a with iops", "io2a", aws.Int64(3000), true),
+			Entry("io1 without iops", "io1", nil, false),
+			Entry("io2 without iops", "io2", nil, false),
+			Entry("io2a without iops", "io2a", nil, false),
+			Entry("st1", "st1", nil, true),
+			Entry("sc1", "sc1", nil, true),
+			Entry("gp4", "gp4", nil, false),
+		)
 		It("should fail for VolumeSize that do not parse into quantity values", func() {
 			nodeClass := &v1.EC2NodeClass{
 				ObjectMeta: test.ObjectMeta(metav1.ObjectMeta{}),

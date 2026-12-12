@@ -297,6 +297,9 @@ func ToReasonMessage(err error) (string, string) {
 	if strings.Contains(err.Error(), "InternalError") {
 		return "InternalError", "An internal error has occurred"
 	}
+	if strings.Contains(err.Error(), "VolumeTypeNotAvailableInZone") {
+		return "VolumeTypeNotAvailableInZone", "An EBS volume type in blockDeviceMappings is not supported in the selected zone"
+	}
 	if strings.Contains(err.Error(), "not eligible for Free Tier") {
 		return "FreeTierIneligible", "The specified instance type is not eligible for Free Tier"
 	}

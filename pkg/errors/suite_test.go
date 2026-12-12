@@ -17,9 +17,11 @@ package errors_test
 import (
 	"testing"
 
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 
 	awserrors "github.com/aws/karpenter-provider-aws/pkg/errors"
 )
@@ -43,4 +45,14 @@ var _ = Describe("Launch template not-found errors", func() {
 		// The template still exists, so deletes must not ignore this code
 		Entry("missing version", "InvalidLaunchTemplateId.VersionNotFound", false),
 	)
+})
+
+var _ = Describe("Volume type not available in zone errors", func() {
+	It("should map to a VolumeTypeNotAvailableInZone reason and not be treated as ICE", func() {
+		err := &smithy.GenericAPIError{Code: "VolumeTypeNotAvailableInZone", Message: "Instance launch can not be fulfilled as 'gp3a' volumes are not supported in this zone."}
+		reason, message := awserrors.ToReasonMessage(err)
+		Expect(reason).To(Equal("VolumeTypeNotAvailableInZone"))
+		Expect(message).To(ContainSubstring("blockDeviceMappings"))
+		Expect(awserrors.IsUnfulfillableCapacity(ec2types.CreateFleetError{ErrorCode: lo.ToPtr("VolumeTypeNotAvailableInZone")})).To(BeFalse())
+	})
 })
