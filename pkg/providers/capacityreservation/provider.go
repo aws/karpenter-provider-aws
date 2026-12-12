@@ -16,6 +16,7 @@ package capacityreservation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
+	"github.com/aws/karpenter-provider-aws/pkg/batcher"
 	awserrors "github.com/aws/karpenter-provider-aws/pkg/errors"
 )
 
@@ -43,15 +45,18 @@ type Provider interface {
 
 type DefaultProvider struct {
 	availabilityCache
-	sync.Mutex
+	// mu dedupes concurrent cache misses for tag queries. ID queries are deduped by the batcher instead.
+	mu sync.Mutex
 
 	ec2api           sdk.EC2API
+	batcher          *batcher.DescribeCapacityReservationsBatcher
 	clk              clock.Clock
 	reservationCache *cache.Cache
 	cm               *pretty.ChangeMonitor
 }
 
 func NewProvider(
+	ctx context.Context,
 	ec2api sdk.EC2API,
 	clk clock.Clock,
 	reservationCache, reservationAvailabilityCache *cache.Cache,
@@ -63,6 +68,7 @@ func NewProvider(
 			clk:               clk,
 		},
 		ec2api:           ec2api,
+		batcher:          batcher.NewDescribeCapacityReservationsBatcher(ctx, ec2api),
 		clk:              clk,
 		reservationCache: reservationCache,
 		cm:               pretty.NewChangeMonitor(),
@@ -70,38 +76,83 @@ func NewProvider(
 }
 
 func (p *DefaultProvider) List(ctx context.Context, selectorTerms ...v1.CapacityReservationSelectorTerm) ([]*ec2types.CapacityReservation, error) {
-	// Take a write lock over the entire List operation to ensure minimize duplicate DescribeCapacityReservation calls
-	p.Lock()
-	defer p.Unlock()
+	// Callers such as the expiration controller pass one ID term per NodeClaim, so the same reservation can repeat.
+	queries := lo.UniqBy(QueriesFromSelectorTerms(selectorTerms...), func(q *Query) string { return q.CacheKey() })
+	reservations, queries := p.resolveCachedQueries(queries...)
+	idQueries, tagQueries := lo.FilterReject(queries, func(q *Query, _ int) bool { return q.ID != "" })
 
-	var reservations []*ec2types.CapacityReservation
-	queries := QueriesFromSelectorTerms(selectorTerms...)
-	reservations, queries = p.resolveCachedQueries(queries...)
-	if len(queries) == 0 {
-		return p.filterReservations(reservations), nil
+	found, err := p.describeByID(ctx, idQueries)
+	if err != nil {
+		return nil, err
 	}
+	reservations = append(reservations, found...)
+	found, err = p.describeByTags(ctx, tagQueries)
+	if err != nil {
+		return nil, err
+	}
+	reservations = append(reservations, found...)
+	return p.filterReservations(reservations), nil
+}
+
+// describeByID sends every ID query to the batcher at once, so concurrent lookups, from this call or any other, share
+// one DescribeCapacityReservations call per batch.
+func (p *DefaultProvider) describeByID(ctx context.Context, queries []*Query) ([]*ec2types.CapacityReservation, error) {
+	results := make([][]*ec2types.CapacityReservation, len(queries))
+	errs := make([]error, len(queries))
+	var wg sync.WaitGroup
+	for i, q := range queries {
+		wg.Go(func() {
+			out, err := p.batcher.DescribeCapacityReservations(ctx, q.DescribeCapacityReservationsInput())
+			if err != nil {
+				// A missing ID is cached as empty, as a NotFound single-ID query always was.
+				if !awserrors.IsNotFound(err) {
+					errs[i] = fmt.Errorf("listing capacity reservations, %w", err)
+					return
+				}
+				out = &ec2.DescribeCapacityReservationsOutput{}
+			}
+			results[i] = lo.ToSlicePtr(out.CapacityReservations)
+			p.syncAvailability(availability(results[i]))
+			p.reservationCache.SetDefault(q.CacheKey(), results[i])
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return lo.Flatten(results), nil
+}
+
+// describeByTags runs the tag queries under the lock, so concurrent callers that miss the same cache entry make one call.
+func (p *DefaultProvider) describeByTags(ctx context.Context, queries []*Query) ([]*ec2types.CapacityReservation, error) {
+	if len(queries) == 0 {
+		return nil, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Another caller may have filled these while we waited for the lock.
+	reservations, queries := p.resolveCachedQueries(queries...)
 	for _, q := range queries {
-		paginator := ec2.NewDescribeCapacityReservationsPaginator(p.ec2api, q.DescribeCapacityReservationsInput())
 		var queryReservations []*ec2types.CapacityReservation
+		paginator := ec2.NewDescribeCapacityReservationsPaginator(p.ec2api, q.DescribeCapacityReservationsInput())
 		for paginator.HasMorePages() {
 			out, err := paginator.NextPage(ctx)
 			if err != nil {
-				if awserrors.IsNotFound(err) {
-					// Note: we only receive this error when requesting a single ID, in which case we will only ever get a single page.
-					// Replacing this with a continue will result in an infinite loop as HasMorePages will always return true.
-					break
-				}
 				return nil, fmt.Errorf("listing capacity reservations, %w", err)
 			}
 			queryReservations = append(queryReservations, lo.ToSlicePtr(out.CapacityReservations)...)
 		}
-		p.syncAvailability(lo.SliceToMap(queryReservations, func(r *ec2types.CapacityReservation) (string, int) {
-			return *r.CapacityReservationId, int(*r.AvailableInstanceCount)
-		}))
+		p.syncAvailability(availability(queryReservations))
 		p.reservationCache.SetDefault(q.CacheKey(), queryReservations)
 		reservations = append(reservations, queryReservations...)
 	}
-	return p.filterReservations(reservations), nil
+	return reservations, nil
+}
+
+func availability(reservations []*ec2types.CapacityReservation) map[string]int {
+	return lo.SliceToMap(reservations, func(r *ec2types.CapacityReservation) (string, int) {
+		return *r.CapacityReservationId, int(*r.AvailableInstanceCount)
+	})
 }
 
 func (p *DefaultProvider) resolveCachedQueries(queries ...*Query) (reservations []*ec2types.CapacityReservation, remainingQueries []*Query) {
