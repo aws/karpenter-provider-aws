@@ -992,10 +992,14 @@ func (env *Environment) ExpectNoCrashes() {
 	if env.ExternalController != nil {
 		return
 	}
-	for k, v := range env.Monitor.RestartCount("kube-system") {
-		if strings.Contains(k, "karpenter") && v > 0 {
-			Fail("expected karpenter containers to not crash")
-		}
+	restarts := env.Monitor.RestartCount("kube-system")
+	crashed := lo.SomeBy(lo.Keys(restarts), func(k string) bool {
+		return strings.Contains(k, "karpenter") && restarts[k] > env.CheckedRestarts[k]
+	})
+	// Each restart fails only the spec it happened in (or the first spec, for restarts during install)
+	env.CheckedRestarts = restarts
+	if crashed {
+		Fail("expected karpenter containers to not crash")
 	}
 }
 
