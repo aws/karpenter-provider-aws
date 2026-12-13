@@ -155,9 +155,9 @@ jobs:
           run_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           if [[ "${{ github.event_name }}" == "schedule" ]]; then
-            ctx="periodic run"
+            ctx="periodic run on ${GITHUB_REF_NAME#release-} branch"
           else
-            ctx="run for ${GITHUB_SHA::7}"
+            ctx="run for $(git rev-parse --short=7 HEAD) on ${GITHUB_REF_NAME#release-} branch"
           fi
 
           # Map each failed suite to its own job URL (all suites share one run, so link the per-suite job)
