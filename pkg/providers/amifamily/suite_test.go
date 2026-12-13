@@ -1240,6 +1240,25 @@ var _ = Describe("AMIResolver", func() {
 		Expect(err.Error()).To(ContainSubstring("parsing kubelet configuration"))
 		Expect(launchTemplates).To(BeEmpty())
 	})
+	DescribeTable("should share static blockDeviceMappings across instance types in a single launch template",
+		func(nodeClassCEL bool) {
+			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+				FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(nodeClassCEL)},
+			}))
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
+				{DeviceName: aws.String("/dev/xvda"), RootVolume: true, EBS: &v1.BlockDevice{VolumeSize: aws.String("100Gi")}},
+				{DeviceName: aws.String("/dev/xvdb"), EBS: &v1.BlockDevice{VolumeSize: aws.String("200Gi")}},
+			}
+			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, nodeClaim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).To(HaveLen(1))
+			Expect(launchTemplates[0].InstanceTypes).To(ConsistOf(instanceTypes))
+			Expect(launchTemplates[0].BlockDeviceMappings).To(Equal(nodeClass.Spec.BlockDeviceMappings))
+		},
+		Entry("with NodeClassCEL disabled", false),
+		Entry("with NodeClassCEL enabled", true),
+	)
 	Context("volumeSize CEL expression", func() {
 		BeforeEach(func() {
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
@@ -1269,6 +1288,30 @@ var _ = Describe("AMIResolver", func() {
 				Expect(lt.BlockDeviceMappings).To(HaveLen(1))
 				Expect(*lt.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal(lt.InstanceTypes[0].Capacity.StorageEphemeral().String()))
 			}
+		})
+		It("should keep static mappings unchanged alongside an expression", func() {
+			static := &v1.BlockDeviceMapping{DeviceName: aws.String("/dev/xvdb"), EBS: &v1.BlockDevice{VolumeSize: aws.String("200Gi")}}
+			nodeClass.Spec.BlockDeviceMappings = append(nodeClass.Spec.BlockDeviceMappings, static)
+			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
+			Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
+			listedInstanceTypes, err := awsEnv.InstanceTypesProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			small := lo.Filter(listedInstanceTypes, func(it *corecloudprovider.InstanceType, _ int) bool {
+				return it.Name == "m5.large" || it.Name == "m5.xlarge"
+			})
+			Expect(small).To(HaveLen(2))
+			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, awsEnv.InstanceTypesProvider.ENILimits, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, nodeClaim, small, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).To(HaveLen(2))
+			Expect(lo.Map(launchTemplates, func(lt *amifamily.LaunchTemplate, _ int) string {
+				return *lt.BlockDeviceMappings[0].EBS.VolumeSize
+			})).To(ConsistOf("100Gi", "200Gi"))
+			for _, lt := range launchTemplates {
+				Expect(lt.BlockDeviceMappings).To(HaveLen(2))
+				Expect(lt.BlockDeviceMappings[1]).To(BeIdenticalTo(static))
+			}
+			Expect(*nodeClass.Spec.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("vcpus * 50"))
 		})
 	})
 	Context("EnclaveEnabled", func() {
