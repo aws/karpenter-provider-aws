@@ -297,3 +297,7 @@ settings:
     # Setting this to true will make node repair reboot a node in place for reboot-clearable GPU faults instead of
     # replacing it. Requires the ec2:RebootInstances permission.
     rebootForRepair: false
+    # -- rebootForDrift is ALPHA and is disabled by default.
+    # Setting this to true lets EC2NodeClasses with amiDriftPolicy ReplaceRootVolume resolve AMI drift by replacing the
+    # root volume of the running instance instead of replacing the node. Requires the root volume replacement permissions.
+    rebootForDrift: false
