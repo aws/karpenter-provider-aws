@@ -16,7 +16,7 @@ limitations under the License.
 
 package pricing
 
-// generated at 2026-12-07T13:22:02Z for us-east-1
+// generated at 2026-12-14T13:20:24Z for us-east-1
 
 import ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 
@@ -429,6 +429,8 @@ var InitialOnDemandPricesAWS = map[string]map[ec2types.InstanceType]float64{
 		"p4de.24xlarge": 27.447050,
 		// p5 family
 		"p5.48xlarge": 55.040000, "p5.4xlarge": 6.880000,
+		// p5e family
+		"p5e.48xlarge": 63.296000,
 		// p5en family
 		"p5en.48xlarge": 63.296000,
 		// p6-b200 family
