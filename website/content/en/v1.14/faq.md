@@ -29,7 +29,7 @@ Karpenter has multiple mechanisms for configuring the [operating system]({{< ref
 Karpenter is flexible to multi-architecture configurations using [well known labels]({{< ref "./concepts/scheduling/#supported-labels">}}).
 
 ### What RBAC access is required?
-All the required RBAC rules can be found in the Helm chart template. See [clusterrole-core.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/clusterrole-core.yaml), [clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/clusterrole.yaml), [rolebinding.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/rolebinding.yaml), and [role.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/role.yaml) files for details.
+All the required RBAC rules can be found in the Helm chart template. See [clusterrole-core.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/clusterrole-core.yaml), [clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/clusterrole.yaml), [aggregate-clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/aggregate-clusterrole.yaml), [rolebinding.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/rolebinding.yaml), and [role.yaml](https://github.com/aws/karpenter/blob/v1.14.5/charts/karpenter/templates/role.yaml) files for details.
 
 ### Can I run Karpenter outside of a Kubernetes cluster?
 Yes, as long as the controller has network and IAM/RBAC access to the Kubernetes API and your provider API.
@@ -273,3 +273,26 @@ Consolidation packs pods tightly onto nodes which can leave little free allocata
 Karpenter uses [uber-go/zap](https://github.com/uber-go/zap) for logging and writes structured JSON logs.
 You can configure the log level and where logs are written with the `LOG_LEVEL`, `LOG_OUTPUT_PATHS`, and `LOG_ERROR_OUTPUT_PATHS` [settings]({{< ref "./reference/settings" >}}).
 If you install Karpenter with Helm, set these with the `logLevel`, `logOutputPaths`, and `logErrorOutputPaths` values.
+
+## Permissions
+
+### Why can't `view` or `edit` users see NodePools?
+The Helm chart aggregates NodePools, NodeClaims, and EC2NodeClasses only into the `admin` ClusterRole, so `view` and `edit` users cannot read them, just as `view` omits Nodes. To grant read access, apply this ClusterRole yourself. It is not a chart value.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: karpenter-view
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  - apiGroups: ["karpenter.sh"]
+    resources: ["nodepools", "nodepools/status", "nodeclaims", "nodeclaims/status"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["karpenter.k8s.aws"]
+    resources: ["ec2nodeclasses", "ec2nodeclasses/status"]
+    verbs: ["get", "list", "watch"]
+```
+
+Keep it read-only. Aggregating write verbs into `edit` would let any `edit` binding delete NodePools.
