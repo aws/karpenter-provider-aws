@@ -3511,7 +3511,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 		BeforeEach(func() {
 			// Define a preview instance type that won't exist in any pricing data
 			previewInstanceType = ec2types.InstanceTypeInfo{
-				InstanceType:                  "p5e.48xlarge",
+				InstanceType:                  "p99.48xlarge",
 				SupportedUsageClasses:         []ec2types.UsageClassType{"on-demand", "spot"},
 				SupportedVirtualizationTypes:  []ec2types.VirtualizationType{"hvm"},
 				BurstablePerformanceSupported: aws.Bool(false),
@@ -3556,8 +3556,8 @@ var _ = Describe("InstanceTypeProvider", func() {
 			// Make it available in test zones
 			awsEnv.EC2API.DescribeInstanceTypeOfferingsOutput.Set(&ec2.DescribeInstanceTypeOfferingsOutput{
 				InstanceTypeOfferings: []ec2types.InstanceTypeOffering{
-					{InstanceType: "p5e.48xlarge", Location: aws.String("test-zone-1a"), LocationType: "availability-zone"},
-					{InstanceType: "p5e.48xlarge", Location: aws.String("test-zone-1b"), LocationType: "availability-zone"},
+					{InstanceType: "p99.48xlarge", Location: aws.String("test-zone-1a"), LocationType: "availability-zone"},
+					{InstanceType: "p99.48xlarge", Location: aws.String("test-zone-1b"), LocationType: "availability-zone"},
 				},
 			})
 			// Re-hydrate the instance type provider with the preview instance type
@@ -3581,7 +3581,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 					Requirements: []karpv1alpha1.NodeSelectorRequirement{{
 						Key:      corev1.LabelInstanceTypeStable,
 						Operator: corev1.NodeSelectorOpIn,
-						Values:   []string{"p5e.48xlarge"},
+						Values:   []string{"p99.48xlarge"},
 					}},
 				},
 			}
@@ -3599,7 +3599,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			// The preview instance type should now have available offerings because
 			// the NodeOverlay provides a price, satisfying the hasPrice condition
 			previewIT, found := lo.Find(instanceTypes, func(it *corecloudprovider.InstanceType) bool {
-				return it.Name == "p5e.48xlarge"
+				return it.Name == "p99.48xlarge"
 			})
 			Expect(found).To(BeTrue())
 			Expect(previewIT.Offerings.Available()).ToNot(HaveLen(0))
@@ -3626,7 +3626,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			// Without a NodeOverlay providing a price, the preview instance type
 			// should have no available offerings
 			previewIT, found := lo.Find(instanceTypes, func(it *corecloudprovider.InstanceType) bool {
-				return it.Name == "p5e.48xlarge"
+				return it.Name == "p99.48xlarge"
 			})
 			Expect(found).To(BeTrue())
 			Expect(previewIT.Offerings.Available()).To(HaveLen(0))
@@ -3650,7 +3650,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 					Requirements: []karpv1alpha1.NodeSelectorRequirement{{
 						Key:      corev1.LabelInstanceTypeStable,
 						Operator: corev1.NodeSelectorOpIn,
-						Values:   []string{"p5e.48xlarge"},
+						Values:   []string{"p99.48xlarge"},
 					}},
 				},
 			}
@@ -3667,7 +3667,7 @@ var _ = Describe("InstanceTypeProvider", func() {
 			// Even with a NodeOverlay present, the feature gate being disabled means
 			// the overlay price lookup is skipped — offerings remain unavailable
 			previewIT, found := lo.Find(instanceTypes, func(it *corecloudprovider.InstanceType) bool {
-				return it.Name == "p5e.48xlarge"
+				return it.Name == "p99.48xlarge"
 			})
 			Expect(found).To(BeTrue())
 			Expect(previewIT.Offerings.Available()).To(HaveLen(0))
