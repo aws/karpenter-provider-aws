@@ -33,6 +33,7 @@ import (
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
 	crcapacitytype "github.com/aws/karpenter-provider-aws/pkg/controllers/capacityreservation/capacitytype"
 	crexpiration "github.com/aws/karpenter-provider-aws/pkg/controllers/capacityreservation/expiration"
+	crmigration "github.com/aws/karpenter-provider-aws/pkg/controllers/capacityreservation/migration"
 	instancestatuscontroller "github.com/aws/karpenter-provider-aws/pkg/controllers/instancestatus"
 	"github.com/aws/karpenter-provider-aws/pkg/controllers/metrics"
 	"github.com/aws/karpenter-provider-aws/pkg/controllers/nodeclass"
@@ -126,6 +127,9 @@ func NewControllers(
 	// The legacy node repair controller has no EC2StatusReady policy, so status check failures stay on interruption.
 	if coreoptions.FromContext(ctx).FeatureGates.NodeRepair && !coreoptions.FromContext(ctx).LegacyNodeRepair {
 		controllers = append(controllers, instancestatuscontroller.NewController(kubeClient, clk, cloudProvider, instanceStatusProvider))
+	}
+	if crmigration.Enabled(ctx) {
+		controllers = append(controllers, crmigration.NewController(clk, kubeClient, instanceProvider, capacityReservationProvider, recorder))
 	}
 	if options.FromContext(ctx).InterruptionQueue != "" {
 		sqsAPI := servicesqs.NewFromConfig(cfg)

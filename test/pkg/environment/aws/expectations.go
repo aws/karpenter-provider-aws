@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -856,7 +857,7 @@ func (env *Environment) ExpectCapacityReservationCreated(capacity int32) Capacit
 	}
 	mutable.Shuffle(offerings)
 	for _, o := range offerings {
-		cr, err := env.tryCreateCapacityReservation(o.instanceType, o.zone, capacity)
+		cr, err := env.tryCreateCapacityReservation(o.instanceType, o.zone, capacity, nil)
 		Expect(err).ToNot(HaveOccurred())
 		if cr != nil {
 			return *cr
@@ -879,12 +880,12 @@ func (env *Environment) ExpectCapacityReservationPairCreated(largeCapacity, xlar
 	}
 	mutable.Shuffle(offerings)
 	for _, o := range offerings {
-		large, err := env.tryCreateCapacityReservation(o.family+".large", o.zone, largeCapacity)
+		large, err := env.tryCreateCapacityReservation(o.family+".large", o.zone, largeCapacity, nil)
 		Expect(err).ToNot(HaveOccurred())
 		if large == nil {
 			continue
 		}
-		xlarge, err := env.tryCreateCapacityReservation(o.family+".xlarge", o.zone, xlargeCapacity)
+		xlarge, err := env.tryCreateCapacityReservation(o.family+".xlarge", o.zone, xlargeCapacity, nil)
 		if err != nil || xlarge == nil {
 			ExpectCapacityReservationsCanceled(env.Context, env.EC2API, large.ID)
 		}
@@ -904,15 +905,89 @@ func (env *Environment) capacityReservationZones() []string {
 	}))
 }
 
+// ExpectCapacityReservationCreatedIn creates a targeted ODCR for the given instance type and zone
+func (env *Environment) ExpectCapacityReservationCreatedIn(instanceType, zone string, capacity int32) CapacityReservation {
+	GinkgoHelper()
+	cr, err := env.tryCreateCapacityReservation(instanceType, zone, capacity, nil)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(cr).ToNot(BeNil(), fmt.Sprintf("insufficient capacity for a %s reservation in %s", instanceType, zone))
+	return *cr
+}
+
+// ExpectCapacityReservationCreatedEndingAt creates a targeted ODCR for the given instance type and zone that ends at end
+func (env *Environment) ExpectCapacityReservationCreatedEndingAt(instanceType, zone string, capacity int32, end time.Time) CapacityReservation {
+	GinkgoHelper()
+	cr, err := env.tryCreateCapacityReservation(instanceType, zone, capacity, &end)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(cr).ToNot(BeNil(), fmt.Sprintf("insufficient capacity for a %s reservation in %s", instanceType, zone))
+	return *cr
+}
+
+// ExpectCapacityReservationFilled launches instances outside Karpenter into the reservation until EC2 reports it full,
+// like another tool sharing the reservation would. The instances use the image and subnet of like, have no user data and
+// never join the cluster. It returns their IDs.
+func (env *Environment) ExpectCapacityReservationFilled(cr CapacityReservation, like ec2types.Instance) []string {
+	GinkgoHelper()
+	out, err := env.EC2API.DescribeCapacityReservations(env.Context, &ec2.DescribeCapacityReservationsInput{CapacityReservationIds: []string{cr.ID}})
+	Expect(err).ToNot(HaveOccurred())
+	Expect(out.CapacityReservations).To(HaveLen(1))
+	count := lo.FromPtr(out.CapacityReservations[0].AvailableInstanceCount)
+	Expect(count).To(BeNumerically(">", 0))
+	reservation := env.EventuallyExpectRunInstances(&ec2.RunInstancesInput{
+		ImageId:      like.ImageId,
+		InstanceType: ec2types.InstanceType(cr.InstanceType),
+		SubnetId:     like.SubnetId,
+		MinCount:     lo.ToPtr(count),
+		MaxCount:     lo.ToPtr(count),
+		CapacityReservationSpecification: &ec2types.CapacityReservationSpecification{
+			CapacityReservationTarget: &ec2types.CapacityReservationTarget{CapacityReservationId: lo.ToPtr(cr.ID)},
+		},
+		TagSpecifications: []ec2types.TagSpecification{{
+			ResourceType: ec2types.ResourceTypeInstance,
+			Tags:         env.capacityReservationTags(),
+		}},
+	})
+	ids := lo.Map(reservation.Instances, func(i ec2types.Instance, _ int) string { return lo.FromPtr(i.InstanceId) })
+	By(fmt.Sprintf("filled capacity reservation %s with instances %v", cr.ID, ids))
+	Eventually(func(g Gomega) {
+		out, err := env.EC2API.DescribeCapacityReservations(env.Context, &ec2.DescribeCapacityReservationsInput{CapacityReservationIds: []string{cr.ID}})
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(out.CapacityReservations).To(HaveLen(1))
+		g.Expect(lo.FromPtr(out.CapacityReservations[0].AvailableInstanceCount)).To(BeZero())
+	}).WithTimeout(3 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+	return ids
+}
+
+// capacityReservationTags tags every E2E reservation with its cluster, plus any tags in CAPACITY_RESERVATION_TAGS
+// (k1=v1,k2=v2), so leaked reservations can be found and canceled.
+func (env *Environment) capacityReservationTags() []ec2types.Tag {
+	tags := []ec2types.Tag{{Key: lo.ToPtr("testing/cluster"), Value: lo.ToPtr(env.ClusterName)}}
+	for _, kv := range strings.Split(os.Getenv("CAPACITY_RESERVATION_TAGS"), ",") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok && k != "" {
+			tags = append(tags, ec2types.Tag{Key: lo.ToPtr(k), Value: lo.ToPtr(v)})
+		}
+	}
+	return tags
+}
+
 // tryCreateCapacityReservation returns a nil reservation if the offering can't currently be reserved
-func (env *Environment) tryCreateCapacityReservation(instanceType, zone string, capacity int32) (*CapacityReservation, error) {
-	out, err := env.EC2API.CreateCapacityReservation(env.Context, &ec2.CreateCapacityReservationInput{
+func (env *Environment) tryCreateCapacityReservation(instanceType, zone string, capacity int32, end *time.Time) (*CapacityReservation, error) {
+	input := &ec2.CreateCapacityReservationInput{
 		InstanceCount:         lo.ToPtr(capacity),
 		InstanceType:          lo.ToPtr(instanceType),
 		InstancePlatform:      ec2types.CapacityReservationInstancePlatformLinuxUnix,
 		AvailabilityZone:      lo.ToPtr(zone),
 		InstanceMatchCriteria: ec2types.InstanceMatchCriteriaTargeted,
-	})
+		TagSpecifications: []ec2types.TagSpecification{{
+			ResourceType: ec2types.ResourceTypeCapacityReservation,
+			Tags:         env.capacityReservationTags(),
+		}},
+	}
+	if end != nil {
+		input.EndDateType = ec2types.EndDateTypeLimited
+		input.EndDate = end
+	}
+	out, err := env.EC2API.CreateCapacityReservation(env.Context, input)
 	if apiErr, ok := lo.ErrorsAs[smithy.APIError](err); ok && lo.Contains([]string{"InsufficientInstanceCapacity", "Unsupported"}, apiErr.ErrorCode()) {
 		GinkgoWriter.Printf("Skipping capacity reservation for %s in %s: %s\n", instanceType, zone, apiErr.ErrorCode())
 		return nil, nil
