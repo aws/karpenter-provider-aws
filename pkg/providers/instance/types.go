@@ -51,6 +51,15 @@ type Instance struct {
 	CapacityReservationDetails *CapacityReservationDetails
 	Tenancy                    string
 	PartitionNumber            *int32
+	CapacityReservationState   CapacityReservationState
+}
+
+// CapacityReservationState is the raw EC2 reservation state of an instance, used by in-place reservation migration.
+type CapacityReservationState struct {
+	Preference ec2types.CapacityReservationPreference
+	TargetID   string
+	CoveringID string
+	Platform   string
 }
 
 type CapacityReservationDetails struct {
@@ -95,7 +104,22 @@ func NewInstance(ctx context.Context, instance ec2types.Instance) *Instance {
 		CapacityReservationDetails: capacityReservationDetails,
 		Tenancy:                    tenancyFromInstance(instance),
 		PartitionNumber:            partitionNumberFromInstance(instance),
+		CapacityReservationState:   capacityReservationStateFromInstance(instance),
 	}
+}
+
+func capacityReservationStateFromInstance(instance ec2types.Instance) CapacityReservationState {
+	state := CapacityReservationState{
+		CoveringID: lo.FromPtr(instance.CapacityReservationId),
+		Platform:   lo.FromPtr(instance.PlatformDetails),
+	}
+	if spec := instance.CapacityReservationSpecification; spec != nil {
+		state.Preference = spec.CapacityReservationPreference
+		if spec.CapacityReservationTarget != nil {
+			state.TargetID = lo.FromPtr(spec.CapacityReservationTarget.CapacityReservationId)
+		}
+	}
+	return state
 }
 
 func partitionNumberFromInstance(instance ec2types.Instance) *int32 {

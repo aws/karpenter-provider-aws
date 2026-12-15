@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -904,6 +905,27 @@ func (env *Environment) capacityReservationZones() []string {
 	}))
 }
 
+// ExpectCapacityReservationCreatedIn creates a targeted ODCR for the given instance type and zone
+func (env *Environment) ExpectCapacityReservationCreatedIn(instanceType, zone string, capacity int32) CapacityReservation {
+	GinkgoHelper()
+	cr, err := env.tryCreateCapacityReservation(instanceType, zone, capacity)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(cr).ToNot(BeNil(), fmt.Sprintf("insufficient capacity for a %s reservation in %s", instanceType, zone))
+	return *cr
+}
+
+// capacityReservationTags tags every E2E reservation with its cluster, plus any tags in CAPACITY_RESERVATION_TAGS
+// (k1=v1,k2=v2), so leaked reservations can be found and canceled.
+func (env *Environment) capacityReservationTags() []ec2types.Tag {
+	tags := []ec2types.Tag{{Key: lo.ToPtr("testing/cluster"), Value: lo.ToPtr(env.ClusterName)}}
+	for _, kv := range strings.Split(os.Getenv("CAPACITY_RESERVATION_TAGS"), ",") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok && k != "" {
+			tags = append(tags, ec2types.Tag{Key: lo.ToPtr(k), Value: lo.ToPtr(v)})
+		}
+	}
+	return tags
+}
+
 // tryCreateCapacityReservation returns a nil reservation if the offering can't currently be reserved
 func (env *Environment) tryCreateCapacityReservation(instanceType, zone string, capacity int32) (*CapacityReservation, error) {
 	out, err := env.EC2API.CreateCapacityReservation(env.Context, &ec2.CreateCapacityReservationInput{
@@ -912,6 +934,10 @@ func (env *Environment) tryCreateCapacityReservation(instanceType, zone string, 
 		InstancePlatform:      ec2types.CapacityReservationInstancePlatformLinuxUnix,
 		AvailabilityZone:      lo.ToPtr(zone),
 		InstanceMatchCriteria: ec2types.InstanceMatchCriteriaTargeted,
+		TagSpecifications: []ec2types.TagSpecification{{
+			ResourceType: ec2types.ResourceTypeCapacityReservation,
+			Tags:         env.capacityReservationTags(),
+		}},
 	})
 	if apiErr, ok := lo.ErrorsAs[smithy.APIError](err); ok && lo.Contains([]string{"InsufficientInstanceCapacity", "Unsupported"}, apiErr.ErrorCode()) {
 		GinkgoWriter.Printf("Skipping capacity reservation for %s in %s: %s\n", instanceType, zone, apiErr.ErrorCode())
