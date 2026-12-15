@@ -49,7 +49,7 @@ var _ = Describe("updateUnavailableOfferingsCache (reserved launch failures)", f
 		instanceTypes       []*cloudprovider.InstanceType
 	)
 	BeforeEach(func() {
-		reservationProvider = capacityreservation.NewProvider(nil, clock.RealClock{}, cache.New(time.Hour, time.Hour), cache.New(time.Hour, time.Hour))
+		reservationProvider = capacityreservation.NewProvider(context.Background(), nil, clock.RealClock{}, cache.New(time.Hour, time.Hour), cache.New(time.Hour, time.Hour))
 		reservationProvider.SetAvailableInstanceCount(reservation, 3)
 		p = &DefaultProvider{unavailableOfferings: awscache.NewUnavailableOfferings(), capacityReservationProvider: reservationProvider}
 		instanceTypes = []*cloudprovider.InstanceType{{

@@ -16,10 +16,12 @@ package capacityreservation_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	"github.com/samber/lo"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	coretest "sigs.k8s.io/karpenter/pkg/test"
@@ -94,6 +96,57 @@ var _ = Describe("Capacity Reservation Provider", func() {
 		for _, cr := range crs {
 			reservations[*cr.CapacityReservationId] = int(*cr.AvailableInstanceCount)
 		}
+	})
+	Context("Queries", func() {
+		BeforeEach(func() {
+			awsEnv.CapacityReservationCache.Flush()
+			awsEnv.EC2API.DescribeCapacityReservationsInputs.Reset()
+		})
+		idTerms := func(n int, ids ...string) []v1.CapacityReservationSelectorTerm {
+			return lo.Times(n, func(i int) v1.CapacityReservationSelectorTerm {
+				return v1.CapacityReservationSelectorTerm{ID: ids[i%len(ids)]}
+			})
+		}
+		It("should describe repeated ID terms with one DescribeCapacityReservations call", func() {
+			crs, err := awsEnv.CapacityReservationProvider.List(ctx, idTerms(50, "cr-m5.large-1a-1", "cr-m5.large-1a-2")...)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(crs).To(HaveLen(2))
+			Expect(awsEnv.EC2API.DescribeCapacityReservationsInputs.Len()).To(Equal(1))
+			input := awsEnv.EC2API.DescribeCapacityReservationsInputs.At(0)
+			Expect(input.CapacityReservationIds).To(ConsistOf("cr-m5.large-1a-1", "cr-m5.large-1a-2"))
+			Expect(input.Filters).To(ContainElement(ec2types.Filter{Name: lo.ToPtr("state"), Values: []string{string(ec2types.CapacityReservationStateActive)}}))
+		})
+		It("should serve repeated ID terms from the cache until it expires", func() {
+			_, err := awsEnv.CapacityReservationProvider.List(ctx, idTerms(50, "cr-m5.large-1a-1", "cr-m5.large-1a-2")...)
+			Expect(err).ToNot(HaveOccurred())
+			crs, err := awsEnv.CapacityReservationProvider.List(ctx, idTerms(50, "cr-m5.large-1a-1", "cr-m5.large-1a-2")...)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(crs).To(HaveLen(2))
+			Expect(awsEnv.EC2API.DescribeCapacityReservationsInputs.Len()).To(Equal(1))
+		})
+		It("should batch at most 100 IDs per call", func() {
+			ids := lo.Times(250, func(i int) string { return fmt.Sprintf("cr-%d", i) })
+			_, err := awsEnv.CapacityReservationProvider.List(ctx, idTerms(len(ids), ids...)...)
+			Expect(err).ToNot(HaveOccurred())
+			// The batch window decides where batches split, so 250 IDs take at least 3 calls but only a few more.
+			Expect(awsEnv.EC2API.DescribeCapacityReservationsInputs.Len()).To(BeNumerically(">=", 3))
+			Expect(awsEnv.EC2API.DescribeCapacityReservationsInputs.Len()).To(BeNumerically("<=", 6))
+			awsEnv.EC2API.DescribeCapacityReservationsInputs.ForEach(func(input *ec2.DescribeCapacityReservationsInput) {
+				Expect(len(input.CapacityReservationIds)).To(BeNumerically("<=", 100))
+			})
+		})
+		It("should fall back to one call per ID when a batch hits a missing reservation, and keep the rest", func() {
+			awsEnv.EC2API.NextError.Set(&smithy.GenericAPIError{Code: "InvalidCapacityReservationId.NotFound", Message: "The capacity reservation ID 'cr-gone' does not exist"})
+			crs, err := awsEnv.CapacityReservationProvider.List(ctx, idTerms(3, "cr-m5.large-1a-1", "cr-m5.large-1a-2", "cr-gone")...)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(lo.Map(crs, func(cr *ec2types.CapacityReservation, _ int) string { return *cr.CapacityReservationId })).To(ConsistOf("cr-m5.large-1a-1", "cr-m5.large-1a-2"))
+			Expect(awsEnv.EC2API.DescribeCapacityReservationsInputs.Len()).To(Equal(4))
+		})
+		It("should return other errors from a batch", func() {
+			awsEnv.EC2API.NextError.Set(&smithy.GenericAPIError{Code: "RequestLimitExceeded", Message: "Request limit exceeded."})
+			_, err := awsEnv.CapacityReservationProvider.List(ctx, idTerms(2, "cr-m5.large-1a-1", "cr-m5.large-1a-2")...)
+			Expect(err).To(HaveOccurred())
+		})
 	})
 	Context("Availability Cache", func() {
 		It("should sync availability cache when listing reservations", func() {

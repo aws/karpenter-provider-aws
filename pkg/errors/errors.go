@@ -35,6 +35,7 @@ const (
 	InsufficientFreeAddressesInSubnetErrorCode     = "InsufficientFreeAddressesInSubnet"
 	MaxFleetCountExceededErrorCode                 = "MaxFleetCountExceeded"
 	InvalidUserDataMalformedCode                   = "InvalidUserData.Malformed"
+	InvalidCapacityReservationIDMalformedCode      = "InvalidCapacityReservationId.Malformed"
 )
 
 var (
