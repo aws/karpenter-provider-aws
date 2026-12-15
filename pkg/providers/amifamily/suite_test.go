@@ -59,13 +59,15 @@ import (
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
 
-var ctx context.Context
-var env *coretest.Environment
-var awsEnv *test.Environment
-var nodeClass *v1.EC2NodeClass
-var nodePool *karpv1.NodePool
-var nodeClaim *karpv1.NodeClaim
-var instanceTypes []*corecloudprovider.InstanceType
+var (
+	ctx           context.Context
+	env           *coretest.Environment
+	awsEnv        *test.Environment
+	nodeClass     *v1.EC2NodeClass
+	nodePool      *karpv1.NodePool
+	nodeClaim     *karpv1.NodeClaim
+	instanceTypes []*corecloudprovider.InstanceType
+)
 
 func TestAWS(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -565,7 +567,7 @@ var _ = Describe("AMIProvider", func() {
 			}))
 		})
 		It("should prioritize the newer ami if both are deprecated", func() {
-			//Both amis are deprecated and have the same deprecation time
+			// Both amis are deprecated and have the same deprecation time
 			awsEnv.EC2API.DescribeImagesOutput.Set(&ec2.DescribeImagesOutput{
 				Images: []ec2types.Image{
 					{
@@ -1230,6 +1232,33 @@ var _ = Describe("AMIResolver", func() {
 		Entry("should be nil for isob", "us-isob-east-1", nil),
 		Entry("should be nil for isof", "us-isof-south-1", nil),
 	)
+	DescribeTable("should not mutate the EC2NodeClass when removing HTTPProtocolIPv6 for unsupported regions",
+		func(region string) {
+			nodeClass.Spec.MetadataOptions = &v1.MetadataOptions{
+				HTTPEndpoint:            new("enabled"),
+				HTTPProtocolIPv6:        new("disabled"),
+				HTTPPutResponseHopLimit: lo.ToPtr[int64](1),
+				HTTPTokens:              new("required"),
+			}
+			expectedSpec := nodeClass.Spec.DeepCopy()
+			expectedHash := nodeClass.Hash(nil)
+
+			amiResolver := amifamily.NewDefaultResolver(region, nil, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, nodeClaim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).ToNot(BeEmpty())
+			for _, lt := range launchTemplates {
+				Expect(lt.MetadataOptions.HTTPProtocolIPv6).To(BeNil())
+				Expect(lt.MetadataOptions).ToNot(BeIdenticalTo(nodeClass.Spec.MetadataOptions))
+			}
+			Expect(nodeClass.Spec.MetadataOptions.HTTPProtocolIPv6).To(Equal(new("disabled")))
+			Expect(nodeClass.Spec).To(Equal(*expectedSpec))
+			Expect(nodeClass.Hash(nil)).To(Equal(expectedHash))
+		},
+		Entry("iso", "us-iso-east-1"),
+		Entry("isob", "us-isob-east-1"),
+		Entry("isof", "us-isof-south-1"),
+	)
 	It("should fail launch template resolution rather than default a kubelet config that won't decode", func() {
 		// Unreachable in practice: the validation controller rejects a config ParseKubeletConfig can't
 		// read before the NodeClass goes Ready, so Create never gets here but here just in case
@@ -1240,7 +1269,8 @@ var _ = Describe("AMIResolver", func() {
 		Expect(err.Error()).To(ContainSubstring("parsing kubelet configuration"))
 		Expect(launchTemplates).To(BeEmpty())
 	})
-	DescribeTable("should share static blockDeviceMappings across instance types in a single launch template",
+	DescribeTable(
+		"should share static blockDeviceMappings across instance types in a single launch template",
 		func(nodeClassCEL bool) {
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
 				FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(nodeClassCEL)},
@@ -1367,7 +1397,8 @@ var _ = Describe("AMIResolver", func() {
 				})),
 			}
 		})
-		DescribeTable("should decide the launch template's EFA count with the efa.Provider passed with WithEFAProvider",
+		DescribeTable(
+			"should decide the launch template's EFA count with the efa.Provider passed with WithEFAProvider",
 			func(enabled bool, requestEFA bool, expected int) {
 				if requestEFA {
 					nodeClaim.Spec.Resources.Requests = corev1.ResourceList{v1.ResourceEFA: resource.MustParse("1")}
@@ -1384,7 +1415,8 @@ var _ = Describe("AMIResolver", func() {
 			Entry("enabled without an EFA request", true, false, 32),
 			Entry("disabled despite an EFA request", false, true, 0),
 		)
-		DescribeTable("should match efa.DefaultProvider by default",
+		DescribeTable(
+			"should match efa.DefaultProvider by default",
 			func(requestEFA bool, expected int) {
 				if requestEFA {
 					nodeClaim.Spec.Resources.Requests = corev1.ResourceList{v1.ResourceEFA: resource.MustParse("1")}
