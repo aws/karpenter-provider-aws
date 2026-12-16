@@ -29,19 +29,19 @@ main() {
 }
 
 tools() {
-    go_install github.com/google/go-licenses@latest
+    go_install github.com/google/go-licenses@v1.6.0
     go_install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
     go_install github.com/google/ko@v0.18.1
     go_install github.com/mikefarah/yq/v4@v4.52.5
-    go_install github.com/norwoodj/helm-docs/cmd/helm-docs@latest
+    go_install github.com/norwoodj/helm-docs/cmd/helm-docs@v1.14.2
     go_install sigs.k8s.io/controller-runtime/tools/setup-envtest@b9bccfd419149d26d14130887a5e5819e4a3b2be
     go_install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.21.0
     go_install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.2
     go_install -tags extended github.com/gohugoio/hugo@v0.110.0
-    go_install golang.org/x/vuln/cmd/govulncheck@latest
-    go_install github.com/onsi/ginkgo/v2/ginkgo@latest
-    go_install github.com/rhysd/actionlint/cmd/actionlint@latest
-    go_install github.com/mattn/goveralls@latest
+    go_install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+    go_install github.com/onsi/ginkgo/v2/ginkgo@v2.32.0
+    go_install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+    go_install github.com/mattn/goveralls@v0.0.12
     go_install github.com/google/go-containerregistry/cmd/crane@v0.21.3
     go_install oras.land/oras/cmd/oras@v1.2.3 # Pin to this version since the latest version requires go 1.25
 
