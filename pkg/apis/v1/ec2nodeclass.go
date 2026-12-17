@@ -710,15 +710,7 @@ func (in *EC2NodeClass) Alias() *Alias {
 	}
 }
 
-// aliasFamilies maps each alias family, which is the lowercase AMI family, to its AMI family.
-var aliasFamilies = lo.SliceToMap([]string{
-	AMIFamilyAL2,
-	AMIFamilyAL2023,
-	AMIFamilyBottlerocket,
-	AMIFamilyWindows2019,
-	AMIFamilyWindows2022,
-	AMIFamilyWindows2025,
-}, func(family string) (string, string) {
+var aliasFamilies = lo.SliceToMap(AliasAMIFamilies, func(family string) (string, string) {
 	return strings.ToLower(family), family
 })
 

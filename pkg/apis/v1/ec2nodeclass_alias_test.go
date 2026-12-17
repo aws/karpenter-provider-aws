@@ -15,6 +15,9 @@ limitations under the License.
 package v1_test
 
 import (
+	"os"
+	"regexp"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -37,6 +40,21 @@ var _ = Describe("Alias", func() {
 		Entry("windows2022", "windows2022@latest", v1.AMIFamilyWindows2022, "latest"),
 		Entry("windows2025", "windows2025@latest", v1.AMIFamilyWindows2025, "latest"),
 	)
+	It("should parse every alias family the CRD accepts", func() {
+		crd, err := os.ReadFile("../crds/karpenter.k8s.aws_ec2nodeclasses.yaml")
+		Expect(err).ToNot(HaveOccurred())
+		match := regexp.MustCompile(`self\.split\('@'\)\[0\] in \[([^\]]+)\]`).FindSubmatch(crd)
+		Expect(match).ToNot(BeNil())
+		var accepted []string
+		for _, family := range strings.Split(string(match[1]), ",") {
+			accepted = append(accepted, strings.Trim(family, "' "))
+		}
+		var parsed []string
+		for _, family := range v1.AliasAMIFamilies {
+			parsed = append(parsed, strings.ToLower(family))
+		}
+		Expect(parsed).To(ConsistOf(accepted))
+	})
 })
 
 func BenchmarkAMIFamily(b *testing.B) {
