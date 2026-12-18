@@ -112,7 +112,7 @@ publishHelmChart() {
   helm dependency update "${helm_chart}"
   helm lint "${helm_chart}"
   helm package "${helm_chart}" --version "${version}"
-  helm push "${helm_chart_artifact}" "oci://${oci_repo}"
+  helm push "${helm_chart_artifact}" "oci://${oci_repo%/}"
   rm "${helm_chart_artifact}"
   cd ..
 
