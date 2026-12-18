@@ -183,6 +183,7 @@ var (
 	AnnotationInstanceTagged                 = apis.Group + "/tagged"
 	AnnotationInstanceProfile                = apis.Group + "/instance-profile-name"
 	AnnotationNVIDIAConsumableCapacity       = apis.Group + "/nvidia-consumable-capacity"
+	AnnotationCapacityReservationMigrated    = apis.Group + "/capacity-reservation-migrated"
 
 	NodeClaimTagKey          = coreapis.Group + "/nodeclaim"
 	NameTagKey               = "Name"
@@ -245,6 +246,16 @@ var (
 		Stage:        docs.Alpha,
 		InternalOnly: true,
 	}
+	CapacityReservationMigratedAnnotation = wellknown.Annotation{
+		Name:    AnnotationCapacityReservationMigrated,
+		Example: "cr-56fac701cc1951b03",
+		UsedOn:  []runtime.Object{&karpv1.NodeClaim{}},
+		Help: "With the ReservedCapacityMigration feature gate, Karpenter sets this to the capacity reservation it " +
+			"re-targets the NodeClaim's running instance at, and relabels the NodeClaim reserved only once EC2 covers " +
+			"the instance with that reservation. Instances re-targeted outside Karpenter don't have it and keep their labels.",
+		Stage:        docs.Alpha,
+		InternalOnly: true,
+	}
 )
 
 // AWSAnnotations are the well known annotations the AWS provider reads or writes.
@@ -254,4 +265,5 @@ var AWSAnnotations = []wellknown.Annotation{
 	InstanceTaggedAnnotation,
 	ClusterNameTaggedAnnotation,
 	InstanceProfileAnnotation,
+	CapacityReservationMigratedAnnotation,
 }

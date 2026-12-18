@@ -1227,6 +1227,40 @@ Size of the request batch per batcher
 - Dimensions:
   - `batcher` — The name of the request batcher the metric was recorded for, e.g. `create_fleet`, `terminate_instances`.
 
+## Capacity Reservation Migration Metrics
+
+### `karpenter_capacity_reservation_migration_ineligible`
+Number of on-demand or orphaned nodes not moved in the last pass, by reason.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `reason` — Why a node is not moved.
+    - `preference_open` — The instance has capacity reservation preference open, which EC2 can't re-target.
+    - `no_compatible_cr` — No capacity reservation selected by the EC2NodeClass matches the instance.
+    - `nodepool_incompatible` — The NodePool requirements don't allow the reserved labels.
+    - `no_capacity` — Every compatible capacity reservation is full.
+    - `pod_incompatible` — A pod on the node requires labels the reserved node wouldn't have.
+
+### `karpenter_capacity_reservation_migration_coverage_duration_seconds`
+Seconds from the first pass that saw a node could move into a capacity reservation to the pass that relabeled it reserved. The time restarts when the move stops being possible: no free compatible slot, the node became ineligible, or EC2 denied the call. Passes run about once a minute, so a value can be off by up to a minute.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `case` — Why the node was moved.
+    - `on_demand` — An on-demand node, timed from the first pass that found a free compatible slot it could move into.
+    - `orphaned` — A node whose targeted capacity reservation expired or was canceled, timed from the first pass that saw EC2 no longer covers it.
+
+### `karpenter_capacity_reservation_migration_attempts_total`
+Number of ModifyInstanceCapacityReservationAttributes calls made to move a running node into a capacity reservation.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: ALPHA
+- Dimensions:
+  - `result` — The outcome of the ModifyInstanceCapacityReservationAttributes call.
+    - `success` — EC2 accepted the new target.
+    - `unauthorized` — The controller role lacks ec2:ModifyInstanceCapacityReservationAttributes.
+    - `throttled` — EC2 throttled the request.
+    - `error` — Any other error. EC2 may still have applied a call that failed with a server error; the next DescribeInstances decides.
+
 ## AWS Api Metrics
 
 ### `karpenter_aws_api_request_throttles_total`

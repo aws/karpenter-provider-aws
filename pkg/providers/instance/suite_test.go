@@ -1317,6 +1317,12 @@ var _ = Describe("InstanceProvider", func() {
 			after := counterValue("karpenter_cloudprovider_instance_termination_failures_total", labels)
 			Expect(after - before).To(Equal(float64(0)))
 		})
+		It("should not call ModifyInstanceCapacityReservationAttributes for instances in a zonally shifted AZ", func() {
+			err := awsEnv.InstanceProvider.ModifyCapacityReservationTarget(ctx, instanceID, "cr-1")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("zonally shifted"))
+			Expect(awsEnv.EC2API.ModifyInstanceCapacityReservationAttributesBehavior.Calls()).To(Equal(0))
+		})
 		It("should not call RebootInstances for instances in a zonally shifted AZ", func() {
 			err := awsEnv.InstanceProvider.Reboot(ctx, instanceID, "op-1")
 			Expect(err).To(HaveOccurred())
@@ -1401,6 +1407,21 @@ var _ = Describe("InstanceProvider", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(awsEnv.EC2API.CreateTagsBehavior.CalledWithInput.Len()).To(Equal(1))
 			})
+		})
+	})
+	Context("ModifyCapacityReservationTarget", func() {
+		// Rollback safety rests on this shape: released versions classify capacity-reservations-only and covered as reserved.
+		It("should re-target the instance with preference capacity-reservations-only", func() {
+			ec2Instance := test.EC2Instance(ec2types.Instance{})
+			awsEnv.EC2API.Instances.Store(aws.ToString(ec2Instance.InstanceId), ec2Instance)
+			Expect(awsEnv.InstanceProvider.ModifyCapacityReservationTarget(ctx, aws.ToString(ec2Instance.InstanceId), "cr-1")).To(Succeed())
+			Expect(awsEnv.EC2API.ModifyInstanceCapacityReservationAttributesBehavior.CalledWithInput.Pop().CapacityReservationSpecification).To(Equal(&ec2types.CapacityReservationSpecification{
+				CapacityReservationPreference: ec2types.CapacityReservationPreferenceCapacityReservationsOnly,
+				CapacityReservationTarget:     &ec2types.CapacityReservationTarget{CapacityReservationId: aws.String("cr-1")},
+			}))
+			inst, err := awsEnv.InstanceProvider.Get(ctx, aws.ToString(ec2Instance.InstanceId), instance.SkipCache)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(inst.CapacityType).To(Equal(karpv1.CapacityTypeReserved))
 		})
 	})
 	Context("Cache Eviction", func() {

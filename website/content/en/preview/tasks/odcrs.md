@@ -122,6 +122,48 @@ From the [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interrup
 
 Karpenter will begin draining nodes launched for IODCRs when the 2-minute interruption warning is recieved.
 
+## Migrating Running Nodes into Capacity Reservations
+
+<i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Alpha]({{<ref "../reference/settings#aws-specific-feature-gates" >}})
+
+With the `ReservedCapacityMigration` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) enabled, Karpenter moves running on-demand nodes into a capacity reservation the EC2NodeClass selects, without replacing them. No pods or nodes restart.
+It uses [ModifyInstanceCapacityReservationAttributes](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceCapacityReservationAttributes.html), which needs the `ec2:ModifyInstanceCapacityReservationAttributes` permission on the controller role.
+The gate has no effect without the `ReservedCapacity` feature gate.
+
+### Example
+
+1. Allow `reserved` in the NodePool and select reservations in the EC2NodeClass, as in the examples above.
+2. Start a workload. It lands on on-demand because no reservation fits yet.
+3. Create a reservation that fits the node, tagged so the EC2NodeClass selects it.
+4. Within about a minute, Karpenter re-targets the instance. Once EC2 reports it covered, the node is labeled `reserved` and the NodeClaim gets `CapacityReservationMigrationCompleted`:
+
+```
+$ kubectl get nodes -L karpenter.sh/capacity-type,karpenter.k8s.aws/capacity-reservation-id
+NAME                                      CAPACITY-TYPE   CAPACITY-RESERVATION-ID
+ip-10-0-1-23.us-west-2.compute.internal   reserved        cr-0123456789abcdef0
+```
+
+5. If the reservation is cancelled or expires, the node is relabeled `on-demand` within about a minute and keeps running. If another selected reservation has a free slot that fits, Karpenter then moves the node there.
+
+### Which nodes move
+
+Karpenter considers on-demand nodes that don't target any capacity reservation, and nodes whose capacity reservation expired or was cancelled.
+A node is moved only when its NodePool and every pod on it (by required node affinity and `nodeSelector`) accept `karpenter.sh/capacity-type: reserved` and the reservation's labels, and the reservation is a `default` one in the EC2NodeClass's `status.capacityReservations` that matches the node's instance type, zone, platform and tenancy, has a free slot, and doesn't end within an hour.
+Karpenter picks the reservation that ends last, and one with no end date before any other. Nodes whose NodeClaim, NodePool or EC2NodeClass is being deleted aren't moved.
+
+Karpenter keeps the node labeled `on-demand` until EC2 reports it covered, so a failed or slow move doesn't change its labels. A node whose reservation is cancelled or expires is labeled `on-demand` first, so if Karpenter moves it into another reservation its labels go `reserved`, `on-demand`, `reserved` over a minute or two. It makes at most 2 Modify calls per second, so 500 nodes take about 4-5 minutes.
+If the controller role lacks the permission, Karpenter changes no labels, emits a Warning `CapacityReservationMigrationUnauthorized` on the EC2NodeClass, and retries after 5 minutes.
+
+Karpenter only relabels nodes it moved itself. A node re-targeted outside Karpenter keeps the labels it has today.
+
+### Things to know
+
+- A pod that requires `on-demand` can be scheduled onto a node while it moves. Once EC2 covers the node, Karpenter labels it `reserved` anyway and the pod keeps running. If a workload must never run on reserved capacity, use a NodePool that doesn't allow `reserved`.
+- Free slots are first come, first served across launches, moves and other clusters. Selecting a reservation fills it with running nodes that fit; don't select one you want kept free for scale-up.
+- Removing a reservation from `capacityReservationSelectorTerms` drifts the nodes that migrated into it.
+- A move can't be undone without replacing the node. Nodes launched with the `open` preference are never moved.
+- If the gate is turned off or Karpenter rolls back while a node is moving, the node can stay labeled `on-demand` while EC2 bills it against the reservation, until migration runs again.
+
 ## Migrating From Previous Versions
 
 Although it was not natively supported, it was possible to utilize ODCRs on previous versions of Karpenter.
