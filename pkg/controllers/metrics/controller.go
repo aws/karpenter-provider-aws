@@ -28,6 +28,7 @@ import (
 	"k8s.io/klog/v2"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -62,6 +63,10 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	price := map[metricDimensions]float64{}
 	var errs error
 	for _, nodePool := range nodePools.Items {
+		if condition := nodePool.StatusConditions().Get(karpv1.ConditionTypeNodeClassReady); condition == nil || !condition.IsTrue() {
+			log.FromContext(ctx).WithValues("NodePool", klog.KObj(&nodePool)).V(1).Info("skipping, NodeClass is not ready")
+			continue
+		}
 		instanceTypes, err := c.cloudProvider.GetInstanceTypes(ctx, &nodePool)
 		if err != nil {
 			// Keep going rather than abandoning the reconcile. A NodePool whose instance types can't be
