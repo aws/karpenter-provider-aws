@@ -18,12 +18,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/samber/lo"
+	"go.uber.org/multierr"
 
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
@@ -33,8 +35,11 @@ type Provider interface {
 	Name() string
 	GetSQSMessages(context.Context) ([]*sqstypes.Message, error)
 	SendMessage(context.Context, any) (string, error)
-	DeleteSQSMessage(context.Context, *sqstypes.Message) error
+	DeleteSQSMessages(context.Context, []*sqstypes.Message) (int, error)
 }
+
+// deleteMessageBatchSize is the most entries SQS accepts in one DeleteMessageBatch request
+const deleteMessageBatchSize = 10
 
 type DefaultProvider struct {
 	client sdk.SQSAPI
@@ -92,16 +97,27 @@ func (p *DefaultProvider) SendMessage(ctx context.Context, body any) (string, er
 	return aws.ToString(result.MessageId), nil
 }
 
-func (p *DefaultProvider) DeleteSQSMessage(ctx context.Context, msg *sqstypes.Message) error {
-	input := &sqs.DeleteMessageInput{
-		QueueUrl:      aws.String(p.queueURL),
-		ReceiptHandle: msg.ReceiptHandle,
+// DeleteSQSMessages deletes the messages with DeleteMessageBatch and returns how many were deleted
+func (p *DefaultProvider) DeleteSQSMessages(ctx context.Context, msgs []*sqstypes.Message) (int, error) {
+	deleted := 0
+	var errs error
+	for _, chunk := range lo.Chunk(msgs, deleteMessageBatchSize) {
+		out, err := p.client.DeleteMessageBatch(ctx, &sqs.DeleteMessageBatchInput{
+			QueueUrl: aws.String(p.queueURL),
+			Entries: lo.Map(chunk, func(m *sqstypes.Message, i int) sqstypes.DeleteMessageBatchRequestEntry {
+				return sqstypes.DeleteMessageBatchRequestEntry{Id: aws.String(strconv.Itoa(i)), ReceiptHandle: m.ReceiptHandle}
+			}),
+		})
+		if err != nil {
+			errs = multierr.Append(errs, fmt.Errorf("deleting messages from sqs queue, %w", err))
+			continue
+		}
+		deleted += len(out.Successful)
+		for _, f := range out.Failed {
+			errs = multierr.Append(errs, fmt.Errorf("deleting message from sqs queue, %s: %s", aws.ToString(f.Code), aws.ToString(f.Message)))
+		}
 	}
-
-	if _, err := p.client.DeleteMessage(ctx, input); err != nil {
-		return fmt.Errorf("deleting messages from sqs queue, %w", err)
-	}
-	return nil
+	return deleted, errs
 }
 
 func NewSQSProvider(ctx context.Context, sqsapi *sqs.Client) (Provider, error) {
