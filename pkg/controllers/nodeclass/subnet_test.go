@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
@@ -300,5 +301,29 @@ var _ = Describe("NodeClass Subnet Status Controller", func() {
 		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
 		Expect(nodeClass.Status.Subnets).To(BeNil())
 		Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeSubnetsReady).IsFalse()).To(BeTrue())
+	})
+	It("should delete subnet metrics when the EC2NodeClass is deleted", func() {
+		awsEnv.EC2API.DescribeSubnetsBehavior.Output.Set(&ec2.DescribeSubnetsOutput{Subnets: []ec2types.Subnet{
+			{
+				SubnetId:                aws.String("subnet-nodeclass-metrics"),
+				AvailabilityZone:        aws.String("test-zone-1a"),
+				AvailabilityZoneId:      aws.String("tstz1-1a"),
+				CidrBlock:               aws.String("10.0.0.0/24"),
+				AvailableIpAddressCount: aws.Int32(100),
+			},
+		}})
+		controllerutil.AddFinalizer(nodeClass, v1.TerminationFinalizer)
+		ExpectApplied(ctx, env.Client, nodeClass)
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		labels := map[string]string{"subnet_id": "subnet-nodeclass-metrics"}
+		m, ok := FindMetricWithLabelValues("karpenter_subnets_available_ip_addresses", labels)
+		Expect(ok).To(BeTrue())
+		Expect(m.GetGauge().GetValue()).To(BeNumerically("==", 100))
+
+		Expect(env.Client.Delete(ctx, nodeClass)).To(Succeed())
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		ExpectNotFound(ctx, env.Client, nodeClass)
+		_, ok = FindMetricWithLabelValues("karpenter_subnets_available_ip_addresses", labels)
+		Expect(ok).To(BeFalse())
 	})
 })

@@ -32,6 +32,9 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
 
+	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	corefake "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	coretest "sigs.k8s.io/karpenter/pkg/test"
 
@@ -465,6 +468,78 @@ var _ = Describe("SubnetProvider", func() {
 			))
 		})
 	})
+	Context("Metrics", func() {
+		var subnets []ec2types.Subnet
+		BeforeEach(func() {
+			subnets = []ec2types.Subnet{
+				{
+					SubnetId:                aws.String("subnet-metrics-a"),
+					AvailabilityZone:        aws.String("test-zone-1"),
+					AvailabilityZoneId:      aws.String("tstz1-1"),
+					CidrBlock:               aws.String("10.0.0.0/24"),
+					AvailableIpAddressCount: aws.Int32(51),
+				},
+				{
+					SubnetId:                aws.String("subnet-metrics-b"),
+					AvailabilityZone:        aws.String("test-zone-2"),
+					AvailabilityZoneId:      aws.String("tstz1-2"),
+					CidrBlock:               aws.String("10.0.1.0/28"),
+					AvailableIpAddressCount: aws.Int32(11),
+				},
+			}
+			awsEnv.EC2API.DescribeSubnetsBehavior.Output.Set(&ec2.DescribeSubnetsOutput{Subnets: subnets})
+		})
+		AfterEach(func() {
+			awsEnv.SubnetProvider.RemoveNodeClass(nodeClass.Name)
+		})
+		It("should publish available and usable addresses per selected subnet", func() {
+			_, err := awsEnv.SubnetProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+
+			ExpectSubnetGauges("subnet-metrics-a", "test-zone-1", "tstz1-1", 51, 251)
+			ExpectSubnetGauges("subnet-metrics-b", "test-zone-2", "tstz1-2", 11, 11)
+		})
+		It("should deduct in-flight IPs from available addresses", func() {
+			_, err := awsEnv.SubnetProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			nodeClass.Status.Subnets = []v1.Subnet{{ID: "subnet-metrics-a", Zone: "test-zone-1", ZoneID: "tstz1-1"}}
+			_, err = awsEnv.SubnetProvider.ZonalSubnetsForLaunch(ctx, nodeClass, []*cloudprovider.InstanceType{corefake.NewInstanceType("fake-it")}, karpv1.CapacityTypeOnDemand)
+			Expect(err).ToNot(HaveOccurred())
+
+			ExpectSubnetGauges("subnet-metrics-a", "test-zone-1", "tstz1-1", 46, 251)
+		})
+		It("should report a subnet as full after an insufficient free address error", func() {
+			_, err := awsEnv.SubnetProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			awsEnv.SubnetProvider.UpdateICEdSubnet("subnet-metrics-a")
+
+			ExpectSubnetGauges("subnet-metrics-a", "test-zone-1", "tstz1-1", 0, 251)
+		})
+		It("should delete series for subnets that drop out of selection", func() {
+			_, err := awsEnv.SubnetProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			awsEnv.EC2API.DescribeSubnetsBehavior.Output.Set(&ec2.DescribeSubnetsOutput{Subnets: subnets[:1]})
+			awsEnv.SubnetCache.Flush()
+			_, err = awsEnv.SubnetProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+
+			ExpectSubnetGauges("subnet-metrics-a", "test-zone-1", "tstz1-1", 51, 251)
+			ExpectNoSubnetGauges("subnet-metrics-b")
+		})
+		It("should keep series for a subnet until no EC2NodeClass selects it", func() {
+			other := test.EC2NodeClass(v1.EC2NodeClass{Spec: nodeClass.Spec})
+			_, err := awsEnv.SubnetProvider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			_, err = awsEnv.SubnetProvider.List(ctx, other)
+			Expect(err).ToNot(HaveOccurred())
+
+			awsEnv.SubnetProvider.RemoveNodeClass(other.Name)
+			ExpectSubnetGauges("subnet-metrics-a", "test-zone-1", "tstz1-1", 51, 251)
+			awsEnv.SubnetProvider.RemoveNodeClass(nodeClass.Name)
+			ExpectNoSubnetGauges("subnet-metrics-a")
+			ExpectNoSubnetGauges("subnet-metrics-b")
+		})
+	})
 	It("should not cause data races when calling List() simultaneously", func() {
 		wg := sync.WaitGroup{}
 		for range 10000 {
@@ -571,5 +646,24 @@ func ExpectConsistsOfSubnets(expected, actual []ec2types.Subnet) {
 				lo.FromPtr(s.AvailableIpAddressCount) == lo.FromPtr(elem.AvailableIpAddressCount)
 		})
 		Expect(ok).To(BeTrue(), `Expected subnet with {"SubnetId": %q, "AvailabilityZone": %q, "AvailableIpAddressCount": %q} to exist`, lo.FromPtr(elem.SubnetId), lo.FromPtr(elem.AvailabilityZone), lo.FromPtr(elem.AvailableIpAddressCount))
+	}
+}
+
+func ExpectSubnetGauges(id, zone, zoneID string, available, usable float64) {
+	GinkgoHelper()
+	labels := map[string]string{"subnet_id": id, "zone": zone, "zone_id": zoneID}
+	m, ok := FindMetricWithLabelValues("karpenter_subnets_available_ip_addresses", labels)
+	Expect(ok).To(BeTrue())
+	Expect(m.GetGauge().GetValue()).To(Equal(available))
+	m, ok = FindMetricWithLabelValues("karpenter_subnets_usable_ip_addresses", labels)
+	Expect(ok).To(BeTrue())
+	Expect(m.GetGauge().GetValue()).To(Equal(usable))
+}
+
+func ExpectNoSubnetGauges(id string) {
+	GinkgoHelper()
+	for _, name := range []string{"karpenter_subnets_available_ip_addresses", "karpenter_subnets_usable_ip_addresses"} {
+		_, ok := FindMetricWithLabelValues(name, map[string]string{"subnet_id": id})
+		Expect(ok).To(BeFalse(), name)
 	}
 }

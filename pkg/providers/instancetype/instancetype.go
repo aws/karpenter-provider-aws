@@ -22,6 +22,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
 	"github.com/aws/karpenter-provider-aws/pkg/providers/arczonalshift"
@@ -161,6 +162,11 @@ func NewDefaultProvider(
 			additionalResolvers...,
 		),
 	}
+	return p
+}
+
+func (p *DefaultProvider) WithEventRecorder(r events.Recorder) *DefaultProvider {
+	p.offeringProvider.SetEventRecorder(r)
 	return p
 }
 

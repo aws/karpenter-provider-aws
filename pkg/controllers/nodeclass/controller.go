@@ -71,6 +71,7 @@ type Controller struct {
 	region                  string
 	launchTemplateProvider  launchtemplate.Provider
 	instanceProfileProvider instanceprofile.Provider
+	subnetProvider          subnet.Provider
 	validation              *Validation
 	reconcilers             []reconcile.TypedReconciler[*v1.EC2NodeClass]
 }
@@ -105,6 +106,7 @@ func NewController(
 		region:                  region,
 		launchTemplateProvider:  launchTemplateProvider,
 		instanceProfileProvider: instanceProfileProvider,
+		subnetProvider:          subnetProvider,
 		validation:              validation,
 		reconcilers: []reconcile.TypedReconciler[*v1.EC2NodeClass]{
 			NewAMIReconciler(clk, amiProvider),
@@ -248,6 +250,7 @@ func (c *Controller) finalize(ctx context.Context, nodeClass *v1.EC2NodeClass) (
 		}
 	}
 	c.validation.clearCacheEntries(nodeClass)
+	c.subnetProvider.RemoveNodeClass(nodeClass.Name)
 	return reconcile.Result{}, nil
 }
 
