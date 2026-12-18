@@ -3906,6 +3906,31 @@ var _ = Describe("InstanceTypeProvider", func() {
 				Expect(second[i]).ToNot(BeIdenticalTo(first[i]))
 			}
 		})
+		It("should return the same partition placement group copies to concurrent callers that all miss", func() {
+			offerings := corecloudprovider.Offerings{
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeSpot, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+			}
+			resolver := &offering.PlacementGroupResolver{}
+			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 3}
+			results := make([]corecloudprovider.Offerings, 64)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Add(1)
+				go func() {
+					defer GinkgoRecover()
+					defer wg.Done()
+					results[i] = resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+				}()
+			}
+			wg.Wait()
+			for _, result := range results {
+				Expect(result).To(HaveLen(6))
+				for i := range result {
+					Expect(result[i]).To(BeIdenticalTo(results[0][i]))
+				}
+			}
+		})
 		It("should build new partition placement group copies when the source offering is rebuilt", func() {
 			reqs := scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"})
 			resolver := &offering.PlacementGroupResolver{}

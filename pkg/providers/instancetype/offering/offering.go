@@ -17,7 +17,6 @@ package offering
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -87,9 +86,9 @@ type DefaultProvider struct {
 	overlayPricesMu                sync.RWMutex
 	overlayPricesExpiry            time.Time
 	resolvers                      []OfferingResolver
-	// placementGroupRequirements holds each instance type's requirements with its placement group's labels added
-	// (placementGroupRequirementsKey -> scheduling.Requirements), so List doesn't copy them on every call.
-	placementGroupRequirements sync.Map
+	// placementGroupRequirements holds each instance type's requirements with its placement group's labels added, so
+	// List doesn't copy them on every call.
+	placementGroupRequirements sourceMemo[placementGroupRequirementsKey, cloudprovider.InstanceType, scheduling.Requirements]
 }
 
 type placementGroupRequirementsKey struct {
@@ -202,23 +201,18 @@ func (p *DefaultProvider) InjectOfferings(
 // modify it.
 func (p *DefaultProvider) withPlacementGroup(it *cloudprovider.InstanceType, pg *placementgroup.PlacementGroup) scheduling.Requirements {
 	key := placementGroupRequirementsKey{instanceType: weak.Make(it), placementGroup: pg.ID, partitions: pg.PartitionCount}
-	if cached, ok := p.placementGroupRequirements.Load(key); ok {
-		return cached.(scheduling.Requirements)
-	}
-	reqs := scheduling.NewRequirements(it.Requirements.Values()...)
-	reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupID, corev1.NodeSelectorOpIn, pg.ID))
-	if pg.Strategy == placementgroup.StrategyPartition && pg.PartitionCount > 0 {
-		partitions := make([]string, pg.PartitionCount)
-		for i := int32(0); i < pg.PartitionCount; i++ {
-			partitions[i] = fmt.Sprintf("%d", i+1)
+	return p.placementGroupRequirements.get(key, it, func() scheduling.Requirements {
+		reqs := scheduling.NewRequirements(it.Requirements.Values()...)
+		reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupID, corev1.NodeSelectorOpIn, pg.ID))
+		if pg.Strategy == placementgroup.StrategyPartition && pg.PartitionCount > 0 {
+			partitions := make([]string, pg.PartitionCount)
+			for i := int32(0); i < pg.PartitionCount; i++ {
+				partitions[i] = fmt.Sprintf("%d", i+1)
+			}
+			reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupPartition, corev1.NodeSelectorOpIn, partitions...))
 		}
-		reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupPartition, corev1.NodeSelectorOpIn, partitions...))
-	}
-	if actual, loaded := p.placementGroupRequirements.LoadOrStore(key, reqs); loaded {
-		return actual.(scheduling.Requirements)
-	}
-	runtime.AddCleanup(it, func(key placementGroupRequirementsKey) { p.placementGroupRequirements.Delete(key) }, key)
-	return reqs
+		return reqs
+	})
 }
 
 // GetOverlayPrice returns the overlay price for the given instance type if one is defined.

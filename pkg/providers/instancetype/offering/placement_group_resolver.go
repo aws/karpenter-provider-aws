@@ -17,8 +17,6 @@ package offering
 import (
 	"context"
 	"fmt"
-	"runtime"
-	"sync"
 	"weak"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -37,7 +35,7 @@ import (
 // Expansions are memoized per source offering, so repeated calls return the same offerings and resolvers later in the
 // chain can cache on them. An entry is dropped once its source offering is freed.
 type PlacementGroupResolver struct {
-	expanded sync.Map
+	expanded sourceMemo[placementGroupKey, cloudprovider.Offering, []*cloudprovider.Offering]
 }
 
 type placementGroupKey struct {
@@ -77,15 +75,9 @@ func (r *PlacementGroupResolver) partitioned(offering *cloudprovider.Offering, p
 		return expandPartitions(offering, partitionCount)
 	}
 	key := placementGroupKey{source: weak.Make(offering), partitions: partitionCount}
-	if cached, ok := r.expanded.Load(key); ok {
-		return cached.([]*cloudprovider.Offering)
-	}
-	out := expandPartitions(offering, partitionCount)
-	if actual, loaded := r.expanded.LoadOrStore(key, out); loaded {
-		return actual.([]*cloudprovider.Offering)
-	}
-	runtime.AddCleanup(offering, func(key placementGroupKey) { r.expanded.Delete(key) }, key)
-	return out
+	return r.expanded.get(key, offering, func() []*cloudprovider.Offering {
+		return expandPartitions(offering, partitionCount)
+	})
 }
 
 func expandPartitions(offering *cloudprovider.Offering, partitionCount int) []*cloudprovider.Offering {
