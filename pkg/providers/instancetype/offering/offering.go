@@ -17,9 +17,11 @@ package offering
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
+	"weak"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/patrickmn/go-cache"
@@ -85,6 +87,15 @@ type DefaultProvider struct {
 	overlayPricesMu                sync.RWMutex
 	overlayPricesExpiry            time.Time
 	resolvers                      []OfferingResolver
+	// placementGroupRequirements holds each instance type's requirements with its placement group's labels added
+	// (placementGroupRequirementsKey -> scheduling.Requirements), so List doesn't copy them on every call.
+	placementGroupRequirements sync.Map
+}
+
+type placementGroupRequirementsKey struct {
+	instanceType   weak.Pointer[cloudprovider.InstanceType]
+	placementGroup string
+	partitions     int32
 }
 
 func NewDefaultProvider(
@@ -170,15 +181,7 @@ func (p *DefaultProvider) InjectOfferings(
 		// can discover partition topology domains for TopologySpreadConstraints.
 		reqs := it.Requirements
 		if pg != nil {
-			reqs = scheduling.NewRequirements(it.Requirements.Values()...)
-			reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupID, corev1.NodeSelectorOpIn, pg.ID))
-			if pg.Strategy == placementgroup.StrategyPartition && pg.PartitionCount > 0 {
-				partitions := make([]string, pg.PartitionCount)
-				for i := int32(0); i < pg.PartitionCount; i++ {
-					partitions[i] = fmt.Sprintf("%d", i+1)
-				}
-				reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupPartition, corev1.NodeSelectorOpIn, partitions...))
-			}
+			reqs = p.withPlacementGroup(it, pg)
 		}
 		its = append(its, &cloudprovider.InstanceType{
 			Name:                   it.Name,
@@ -192,6 +195,30 @@ func (p *DefaultProvider) InjectOfferings(
 		})
 	}
 	return its
+}
+
+// withPlacementGroup returns the instance type's requirements with the placement group's labels added, so the scheduler
+// can discover partition topology domains for TopologySpreadConstraints. The result is shared, so callers must not
+// modify it.
+func (p *DefaultProvider) withPlacementGroup(it *cloudprovider.InstanceType, pg *placementgroup.PlacementGroup) scheduling.Requirements {
+	key := placementGroupRequirementsKey{instanceType: weak.Make(it), placementGroup: pg.ID, partitions: pg.PartitionCount}
+	if cached, ok := p.placementGroupRequirements.Load(key); ok {
+		return cached.(scheduling.Requirements)
+	}
+	reqs := scheduling.NewRequirements(it.Requirements.Values()...)
+	reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupID, corev1.NodeSelectorOpIn, pg.ID))
+	if pg.Strategy == placementgroup.StrategyPartition && pg.PartitionCount > 0 {
+		partitions := make([]string, pg.PartitionCount)
+		for i := int32(0); i < pg.PartitionCount; i++ {
+			partitions[i] = fmt.Sprintf("%d", i+1)
+		}
+		reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupPartition, corev1.NodeSelectorOpIn, partitions...))
+	}
+	if actual, loaded := p.placementGroupRequirements.LoadOrStore(key, reqs); loaded {
+		return actual.(scheduling.Requirements)
+	}
+	runtime.AddCleanup(it, func(key placementGroupRequirementsKey) { p.placementGroupRequirements.Delete(key) }, key)
+	return reqs
 }
 
 // GetOverlayPrice returns the overlay price for the given instance type if one is defined.
