@@ -130,7 +130,7 @@ upstream-e2etests: tidy download
 		--reboot-condition="AcceleratedHardwareReady=False/NvidiaXID46Error" \
 		$(E2E_TEST_FLAGS)
 
-perftests-v2: ## Run test/suites/performancev2 (core's scenarios through the AWS plugin) against the KWOK controller in your cluster
+perftests-v2: ## Run test/suites/performancev2 (core's scenarios and the AWS-only ones through the AWS plugin) against the KWOK controller in your cluster
 	mkdir -p "$(OUTPUT_DIR)"
 	cd test && CLUSTER_NAME=${CLUSTER_NAME} OUTPUT_DIR="$(abspath $(OUTPUT_DIR))" \
 		go test \

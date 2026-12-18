@@ -297,6 +297,7 @@ func removeNullFields(bytes []byte) []byte {
 //nolint:gocyclo
 func (c *Client) DescribeLaunchTemplates(_ context.Context, input *ec2.DescribeLaunchTemplatesInput, _ ...func(*ec2.Options)) (*ec2.DescribeLaunchTemplatesOutput, error) {
 	<-c.readBackupCompleted
+	c.count("DescribeLaunchTemplates", input.DryRun)
 	if !c.rateLimiterProvider.DescribeLaunchTemplates().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -384,6 +385,7 @@ func mergeTags(existing, tags []ec2types.Tag) []ec2types.Tag {
 //nolint:gocyclo
 func (c *Client) CreateFleet(ctx context.Context, input *ec2.CreateFleetInput, _ ...func(*ec2.Options)) (*ec2.CreateFleetOutput, error) {
 	<-c.readBackupCompleted
+	c.count("CreateFleet", input.DryRun)
 	if !c.rateLimiterProvider.CreateFleet().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -650,6 +652,7 @@ func (c *Client) CreateFleet(ctx context.Context, input *ec2.CreateFleetInput, _
 
 func (c *Client) TerminateInstances(_ context.Context, input *ec2.TerminateInstancesInput, _ ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
 	<-c.readBackupCompleted
+	c.count("TerminateInstances", input.DryRun)
 	if !c.rateLimiterProvider.TerminateInstances().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -689,6 +692,7 @@ func (c *Client) TerminateInstances(_ context.Context, input *ec2.TerminateInsta
 
 func (c *Client) DescribeInstances(_ context.Context, input *ec2.DescribeInstancesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
 	<-c.readBackupCompleted
+	c.count("DescribeInstances", input.DryRun)
 	if !c.rateLimiterProvider.DescribeInstances().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -740,6 +744,7 @@ func (c *Client) DescribeInstances(_ context.Context, input *ec2.DescribeInstanc
 
 func (c *Client) RunInstances(_ context.Context, input *ec2.RunInstancesInput, _ ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
 	<-c.readBackupCompleted
+	c.count("RunInstances", input.DryRun)
 	if !c.rateLimiterProvider.RunInstances().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -761,6 +766,7 @@ func (c *Client) RunInstances(_ context.Context, input *ec2.RunInstancesInput, _
 //nolint:gocyclo
 func (c *Client) CreateTags(_ context.Context, input *ec2.CreateTagsInput, _ ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error) {
 	<-c.readBackupCompleted
+	c.count("CreateTags", input.DryRun)
 	if !c.rateLimiterProvider.CreateTags().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -804,6 +810,7 @@ func (c *Client) CreateTags(_ context.Context, input *ec2.CreateTagsInput, _ ...
 
 func (c *Client) CreateLaunchTemplate(_ context.Context, input *ec2.CreateLaunchTemplateInput, _ ...func(*ec2.Options)) (*ec2.CreateLaunchTemplateOutput, error) {
 	<-c.readBackupCompleted
+	c.count("CreateLaunchTemplate", input.DryRun)
 	if !c.rateLimiterProvider.CreateLaunchTemplate().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
@@ -844,6 +851,7 @@ func (c *Client) CreateLaunchTemplate(_ context.Context, input *ec2.CreateLaunch
 
 func (c *Client) DeleteLaunchTemplate(_ context.Context, input *ec2.DeleteLaunchTemplateInput, _ ...func(*ec2.Options)) (*ec2.DeleteLaunchTemplateOutput, error) {
 	<-c.readBackupCompleted
+	c.count("DeleteLaunchTemplate", input.DryRun)
 	if !c.rateLimiterProvider.DeleteLaunchTemplate().TryAccept() {
 		return nil, &smithy.GenericAPIError{
 			Code:    errors.RateLimitingErrorCode,
