@@ -37,7 +37,7 @@ helm upgrade --install karpenter "${CHART}" \
   --set settings.awsFeatureGates.rebootForRepair=true \
   $DRA_FLAGS \
   --set "controller.env[0].name=KUBE_CACHE_MUTATION_DETECTOR" \
-  --set-string "controller.env[0].value=true" \
+  --set-string "controller.env[0].value=${CACHE_MUTATION_DETECTOR:-true}" \
   --set controller.resources.requests.cpu=5 \
   --set controller.resources.requests.memory=3Gi \
   --set controller.resources.limits.cpu=5 \

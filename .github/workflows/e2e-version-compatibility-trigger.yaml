@@ -29,18 +29,51 @@ jobs:
     uses: ./.github/workflows/resolve-args.yaml
     with:
       allowed_comment: "versionCompatibility"
+  k8s-versions:
+    permissions:
+      id-token: write # aws-actions/configure-aws-credentials@v4.0.1
+      contents: read
+    needs: [resolve]
+    if: needs.resolve.outputs.SHOULD_RUN == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.versions.outputs.versions }}
+    steps:
+      # git_ref's own ceiling, so a release branch PR only tests versions that branch supports
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.GIT_REF }}
+          persist-credentials: false
+          sparse-checkout: .github/workflows/e2e-matrix.yaml
+          sparse-checkout-cone-mode: false
+      - name: configure aws credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.CI_ACCOUNT_ID }}:role/${{ vars.CI_ROLE_NAME }}
+          aws-region: ${{ inputs.region || 'eu-west-1' }}
+      - id: versions
+        shell: bash
+        run: |
+          max=$(yq '.on.workflow_call.inputs.k8s_version.default' .github/workflows/e2e-matrix.yaml)
+          versions=$(aws eks describe-cluster-versions --query 'clusterVersions[].clusterVersion' --output json |
+            jq -c --arg max "$max" 'def v: split(".") | map(tonumber); map(select(v <= ($max | v))) | sort_by(v)')
+          if [[ "$(jq length <<< "$versions")" -eq 0 ]]; then
+            echo "::error::no EKS versions at or below $max"
+            exit 1
+          fi
+          echo "versions=$versions" | tee -a "$GITHUB_OUTPUT"
   versionCompatibility:
     permissions:
       id-token: write # aws-actions/configure-aws-credentials@v4.0.1
       statuses: write # ./.github/actions/commit-status/start
       actions: read # e2e-matrix.yaml summary job (download-artifact)
       contents: read # e2e-matrix.yaml summary job (checkout)
-    needs: [resolve]
+    needs: [resolve, k8s-versions]
     if: needs.resolve.outputs.SHOULD_RUN == 'true'
     strategy:
       fail-fast: false
       matrix:
-        k8s_version: ["1.31", "1.32", "1.33", "1.34", "1.35", "1.36", "1.37"]
+        k8s_version: ${{ fromJSON(needs.k8s-versions.outputs.versions) }}
     uses: ./.github/workflows/e2e-matrix.yaml
     with:
       region: ${{ inputs.region || 'eu-west-1' }}

@@ -30,7 +30,6 @@ on:
       k8s_version:
         type: choice
         options:
-          - "1.31"
           - "1.32"
           - "1.33"
           - "1.34"
@@ -86,6 +85,8 @@ on:
         required: false
       SLACK_WEBHOOK_SOAK_URL:
         required: false
+env:
+  GOPROXY: "https://proxy.golang.org|direct"
 jobs:
   run-suite:
     permissions:
@@ -93,6 +94,9 @@ jobs:
       statuses: write # ./.github/actions/commit-status/start
     name: suite-${{ inputs.suite }}
     runs-on: ubuntu-latest
+    env:
+      # The cache mutation detector keeps a copy of every informer update, which runs the controller out of memory at scale
+      CACHE_MUTATION_DETECTOR: ${{ inputs.suite != 'Scale' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
