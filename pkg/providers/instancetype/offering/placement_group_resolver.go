@@ -60,6 +60,7 @@ func (r *PlacementGroupResolver) ResolveOfferings(
 				Price:               offering.Price,
 				Available:           offering.Available,
 				Compatible:          offering.Compatible,
+				UnavailableReason:   offering.UnavailableReason,
 				ReservationCapacity: offering.ReservationCapacity,
 				CapacityOverride:    offering.CapacityOverride,
 				OverheadOverride:    offering.OverheadOverride,
