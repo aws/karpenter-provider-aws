@@ -95,12 +95,22 @@ spec:
                         maxLength: 316
                         pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(\/))?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                         x-kubernetes-validations:
-                          - message: label domain "karpenter.sh" is restricted
-                            rule: self in ["karpenter.sh/capacity-type", "karpenter.sh/nodepool"] || !self.find("^([^/]+)").endsWith("karpenter.sh")
-                          - message: label "kubernetes.io/hostname" is restricted
-                            rule: self != "kubernetes.io/hostname"
                           - message: label domain "karpenter.k8s.aws" is restricted
-                            rule: self in ["karpenter.k8s.aws/ec2nodeclass", "karpenter.k8s.aws/instance-encryption-in-transit-supported", "karpenter.k8s.aws/instance-category", "karpenter.k8s.aws/instance-hypervisor", "karpenter.k8s.aws/instance-family", "karpenter.k8s.aws/instance-generation", "karpenter.k8s.aws/instance-local-nvme", "karpenter.k8s.aws/instance-size", "karpenter.k8s.aws/instance-cpu", "karpenter.k8s.aws/instance-cpu-manufacturer", "karpenter.k8s.aws/instance-cpu-sustained-clock-speed-mhz", "karpenter.k8s.aws/instance-memory", "karpenter.k8s.aws/instance-ebs-bandwidth", "karpenter.k8s.aws/instance-network-bandwidth", "karpenter.k8s.aws/instance-gpu-name", "karpenter.k8s.aws/instance-gpu-manufacturer", "karpenter.k8s.aws/instance-gpu-count", "karpenter.k8s.aws/instance-gpu-memory", "karpenter.k8s.aws/instance-accelerator-name", "karpenter.k8s.aws/instance-accelerator-manufacturer", "karpenter.k8s.aws/instance-accelerator-count", "karpenter.k8s.aws/instance-capability-flex"] || !self.find("^([^/]+)").endsWith("karpenter.k8s.aws")
+                            rule: '!self.contains("/") || self in ["karpenter.k8s.aws/capacity-reservation-id", "karpenter.k8s.aws/capacity-reservation-interruptible", "karpenter.k8s.aws/capacity-reservation-type", "karpenter.k8s.aws/ec2nodeclass", "karpenter.k8s.aws/instance-accelerator-count", "karpenter.k8s.aws/instance-accelerator-manufacturer", "karpenter.k8s.aws/instance-accelerator-name", "karpenter.k8s.aws/instance-capability-flex", "karpenter.k8s.aws/instance-category", "karpenter.k8s.aws/instance-cpu", "karpenter.k8s.aws/instance-cpu-manufacturer", "karpenter.k8s.aws/instance-cpu-sustained-clock-speed-mhz", "karpenter.k8s.aws/instance-ebs-bandwidth", "karpenter.k8s.aws/instance-encryption-in-transit-supported", "karpenter.k8s.aws/instance-family", "karpenter.k8s.aws/instance-generation", "karpenter.k8s.aws/instance-gpu-count", "karpenter.k8s.aws/instance-gpu-manufacturer", "karpenter.k8s.aws/instance-gpu-memory", "karpenter.k8s.aws/instance-gpu-name", "karpenter.k8s.aws/instance-hypervisor", "karpenter.k8s.aws/instance-local-nvme", "karpenter.k8s.aws/instance-memory", "karpenter.k8s.aws/instance-network-bandwidth", "karpenter.k8s.aws/instance-size", "karpenter.k8s.aws/instance-tenancy", "karpenter.k8s.aws/placement-group-id", "karpenter.k8s.aws/placement-group-partition"] || !(self.find("^([^/]+)") == "karpenter.k8s.aws" || self.find("^([^/]+)").endsWith(".karpenter.k8s.aws"))'
+                          - message: label domain "karpenter.sh" is restricted
+                            rule: '!self.contains("/") || self in ["karpenter.sh/capacity-type", "karpenter.sh/nodepool"] || !(self.find("^([^/]+)") == "karpenter.sh" || self.find("^([^/]+)").endsWith(".karpenter.sh"))'
+                          - message: label "karpenter.k8s.aws/capacity-reservation-id" is restricted on NodeOverlay
+                            rule: self != "karpenter.k8s.aws/capacity-reservation-id"
+                          - message: label "karpenter.k8s.aws/capacity-reservation-interruptible" is restricted on NodeOverlay
+                            rule: self != "karpenter.k8s.aws/capacity-reservation-interruptible"
+                          - message: label "karpenter.k8s.aws/capacity-reservation-type" is restricted on NodeOverlay
+                            rule: self != "karpenter.k8s.aws/capacity-reservation-type"
+                          - message: label "karpenter.k8s.aws/placement-group-id" is restricted on NodeOverlay
+                            rule: self != "karpenter.k8s.aws/placement-group-id"
+                          - message: label "karpenter.k8s.aws/placement-group-partition" is restricted on NodeOverlay
+                            rule: self != "karpenter.k8s.aws/placement-group-partition"
+                          - message: label "kubernetes.io/hostname" is restricted on NodeOverlay
+                            rule: self != "kubernetes.io/hostname"
                       operator:
                         description: |-
                           Represents a key's relationship to a set of values.

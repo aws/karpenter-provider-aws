@@ -17,6 +17,7 @@ package storage_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	environmentaws "github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/storage"
 
@@ -27,7 +28,7 @@ import (
 func TestStorage(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		storage.Env = environmentaws.NewEnvironment(t)
+		storage.Env = environmentaws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		storage.Env.Stop()

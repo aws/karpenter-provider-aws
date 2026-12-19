@@ -17,6 +17,7 @@ package nodeclaim_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/nodeclaim"
 
@@ -27,7 +28,7 @@ import (
 func TestNodeClaim(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		nodeclaim.Env = aws.NewEnvironment(t)
+		nodeclaim.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		nodeclaim.Env.Stop()

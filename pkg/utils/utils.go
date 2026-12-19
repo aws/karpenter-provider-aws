@@ -99,8 +99,9 @@ func WithDefaultFloat64(key string, def float64) float64 {
 
 func GetTags(nodeClass *v1.EC2NodeClass, nodeClaim *karpv1.NodeClaim, clusterName string) (map[string]string, error) {
 	var invalidTags []string
+	restrictedTagPatterns := v1.RestrictedTagPatterns()
 	for key := range nodeClass.Spec.Tags {
-		for _, exp := range v1.RestrictedTagPatterns {
+		for _, exp := range restrictedTagPatterns {
 			if exp.MatchString(key) {
 				invalidTags = append(invalidTags, key)
 				break
@@ -115,9 +116,9 @@ func GetTags(nodeClass *v1.EC2NodeClass, nodeClaim *karpv1.NodeClaim, clusterNam
 	}
 	staticTags := map[string]string{
 		fmt.Sprintf("kubernetes.io/cluster/%s", clusterName): "owned",
-		karpv1.NodePoolLabelKey:                              nodeClaim.Labels[karpv1.NodePoolLabelKey],
-		v1.EKSClusterNameTagKey:                              clusterName,
-		v1.LabelNodeClass:                                    nodeClass.Name,
+		v1.NodePoolTagKey:       nodeClaim.Labels[karpv1.NodePoolLabelKey],
+		v1.EKSClusterNameTagKey: clusterName,
+		v1.NodeClassTagKey:      nodeClass.Name,
 	}
 	return lo.Assign(nodeClass.Spec.Tags, staticTags), nil
 }

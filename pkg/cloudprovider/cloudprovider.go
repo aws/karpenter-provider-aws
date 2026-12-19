@@ -166,7 +166,7 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *karpv1.NodeClaim)
 		// NodeOverlays are applied able to a set of instance types defined in a NodePool
 		// This means standalone node claims do not support node overlays.
 		// This choice was made as there are no active use cases for it
-		if nodePoolName, ok := nodeClaim.Labels[v1.NodePoolTagKey]; ok {
+		if nodePoolName, ok := nodeClaim.Labels[karpv1.NodePoolLabelKey]; ok {
 			instanceTypes, err = c.instanceTypeStore.ApplyAll(nodePoolName, instanceTypes)
 			if err != nil {
 				return nil, fmt.Errorf("creating instance, %w", err)
@@ -611,7 +611,7 @@ func (c *CloudProvider) resolveNodeClassFromInstance(ctx context.Context, instan
 }
 
 func (c *CloudProvider) resolveNodePoolFromInstance(ctx context.Context, instance *instance.Instance) (*karpv1.NodePool, error) {
-	if nodePoolName, ok := instance.Tags[karpv1.NodePoolLabelKey]; ok {
+	if nodePoolName, ok := instance.Tags[v1.NodePoolTagKey]; ok {
 		nodePool := &karpv1.NodePool{}
 		if err := c.kubeClient.Get(ctx, types.NamespacedName{Name: nodePoolName}, nodePool); err != nil {
 			return nil, err
@@ -694,7 +694,7 @@ func (c *CloudProvider) instanceToNodeClaim(ctx context.Context, i *instance.Ins
 			}
 		}
 	}
-	if v, ok := i.Tags[karpv1.NodePoolLabelKey]; ok {
+	if v, ok := i.Tags[v1.NodePoolTagKey]; ok {
 		labels[karpv1.NodePoolLabelKey] = v
 	}
 	nodeClaim.Labels = labels

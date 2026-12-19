@@ -17,6 +17,7 @@ package localzone_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/localzone"
 
@@ -27,7 +28,7 @@ import (
 func TestLocalZone(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		localzone.Env = aws.NewEnvironment(t)
+		localzone.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		localzone.Env.Stop()

@@ -15,8 +15,6 @@ limitations under the License.
 package v1
 
 import (
-	"fmt"
-	"regexp"
 	"strconv"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -26,49 +24,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
-	coreapis "sigs.k8s.io/karpenter/pkg/apis"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/labels"
 
 	"github.com/aws/karpenter-provider-aws/pkg/apis"
 )
 
 func init() {
-	karpv1.RestrictedLabelDomains = karpv1.RestrictedLabelDomains.Insert(RestrictedLabelDomains...)
-	karpv1.WellKnownLabels = karpv1.WellKnownLabels.Insert(
-		LabelCapacityReservationID,
-		LabelCapacityReservationType,
-		LabelCapacityReservationInterruptible,
-		LabelInstanceHypervisor,
-		LabelInstanceEncryptionInTransitSupported,
-		LabelInstanceCategory,
-		LabelInstanceCapabilityFlex,
-		LabelInstanceFamily,
-		LabelInstanceGeneration,
-		LabelInstanceSize,
-		LabelInstanceLocalNVME,
-		LabelInstanceCPU,
-		LabelInstanceCPUManufacturer,
-		LabelInstanceCPUSustainedClockSpeedMhz,
-		LabelInstanceMemory,
-		LabelInstanceEBSBandwidth,
-		LabelInstanceNetworkBandwidth,
-		LabelInstanceGPUName,
-		LabelInstanceGPUManufacturer,
-		LabelInstanceGPUCount,
-		LabelInstanceGPUMemory,
-		LabelNvidiaGPUPresent,
-		LabelInstanceAcceleratorName,
-		LabelInstanceAcceleratorManufacturer,
-		LabelInstanceAcceleratorCount,
-		LabelTopologyZoneID,
-		LabelInstanceTenancy,
-		corev1.LabelWindowsBuild,
-		LabelPlacementGroupID,
-		LabelPlacementGroupPartition,
-	)
-
-	karpv1.WellKnownValuesForRequirements[LabelInstanceTenancy] = sets.New(string(ec2types.TenancyDedicated), string(ec2types.TenancyDefault))
-
 	karpv1.WellKnownResources.Insert(
 		ResourceAWSPodENI,
 		ResourceAWSNeuron,
@@ -108,18 +71,6 @@ var (
 		ResourceAWSNeuronCore,
 		ResourceHabanaGaudi,
 	)
-	RestrictedLabelDomains = []string{
-		apis.Group,
-	}
-	RestrictedTagPatterns = []*regexp.Regexp{
-		// Adheres to cluster name pattern matching as specified in the API spec
-		// https://docs.aws.amazon.com/eks/latest/APIReference/API_CreateCluster.html
-		regexp.MustCompile(`^kubernetes\.io/cluster/[0-9A-Za-z][A-Za-z0-9\-_]*$`),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(NodePoolTagKey))),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(EKSClusterNameTagKey))),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(NodeClassTagKey))),
-		regexp.MustCompile(fmt.Sprintf("^%s$", regexp.QuoteMeta(NodeClaimTagKey))),
-	}
 	AMIFamilyBottlerocket                          = "Bottlerocket"
 	AMIFamilyAL2                                   = "AL2"
 	AMIFamilyAL2023                                = "AL2023"
@@ -144,34 +95,62 @@ var (
 	ResourcePrivateIPv4Address corev1.ResourceName = "vpc.amazonaws.com/PrivateIPv4Address"
 	ResourceEFA                corev1.ResourceName = "vpc.amazonaws.com/efa"
 
-	LabelCapacityReservationID                = apis.Group + "/capacity-reservation-id"
-	LabelCapacityReservationType              = apis.Group + "/capacity-reservation-type"
-	LabelCapacityReservationInterruptible     = apis.Group + "/capacity-reservation-interruptible"
-	LabelInstanceHypervisor                   = apis.Group + "/instance-hypervisor"
+	// +labels:bound
+	LabelCapacityReservationID = apis.Group + "/capacity-reservation-id"
+	// +labels:bound
+	LabelCapacityReservationType = apis.Group + "/capacity-reservation-type"
+	// +labels:bound
+	LabelCapacityReservationInterruptible = apis.Group + "/capacity-reservation-interruptible"
+	// +labels:bound
+	LabelInstanceHypervisor = apis.Group + "/instance-hypervisor"
+	// +labels:bound
 	LabelInstanceEncryptionInTransitSupported = apis.Group + "/instance-encryption-in-transit-supported"
-	LabelInstanceCategory                     = apis.Group + "/instance-category"
-	LabelInstanceCapabilityFlex               = apis.Group + "/instance-capability-flex"
-	LabelInstanceFamily                       = apis.Group + "/instance-family"
-	LabelInstanceGeneration                   = apis.Group + "/instance-generation"
-	LabelInstanceLocalNVME                    = apis.Group + "/instance-local-nvme"
-	LabelInstanceSize                         = apis.Group + "/instance-size"
-	LabelInstanceCPU                          = apis.Group + "/instance-cpu"
-	LabelInstanceCPUManufacturer              = apis.Group + "/instance-cpu-manufacturer"
-	LabelInstanceCPUSustainedClockSpeedMhz    = apis.Group + "/instance-cpu-sustained-clock-speed-mhz"
-	LabelInstanceMemory                       = apis.Group + "/instance-memory"
-	LabelInstanceEBSBandwidth                 = apis.Group + "/instance-ebs-bandwidth"
-	LabelInstanceNetworkBandwidth             = apis.Group + "/instance-network-bandwidth"
-	LabelInstanceGPUName                      = apis.Group + "/instance-gpu-name"
-	LabelInstanceGPUManufacturer              = apis.Group + "/instance-gpu-manufacturer"
-	LabelInstanceGPUCount                     = apis.Group + "/instance-gpu-count"
-	LabelInstanceGPUMemory                    = apis.Group + "/instance-gpu-memory"
-	LabelInstanceAcceleratorName              = apis.Group + "/instance-accelerator-name"
-	LabelInstanceAcceleratorManufacturer      = apis.Group + "/instance-accelerator-manufacturer"
-	LabelInstanceAcceleratorCount             = apis.Group + "/instance-accelerator-count"
-	LabelNodeClass                            = apis.Group + "/ec2nodeclass"
-	LabelInstanceTenancy                      = apis.Group + "/instance-tenancy"
-	LabelPlacementGroupID                     = apis.Group + "/placement-group-id"
-	LabelPlacementGroupPartition              = apis.Group + "/placement-group-partition"
+	// +labels:bound
+	LabelInstanceCategory = apis.Group + "/instance-category"
+	// +labels:bound
+	LabelInstanceCapabilityFlex = apis.Group + "/instance-capability-flex"
+	// +labels:bound
+	LabelInstanceFamily = apis.Group + "/instance-family"
+	// +labels:bound
+	LabelInstanceGeneration = apis.Group + "/instance-generation"
+	// +labels:bound
+	LabelInstanceLocalNVME = apis.Group + "/instance-local-nvme"
+	// +labels:bound
+	LabelInstanceSize = apis.Group + "/instance-size"
+	// +labels:bound
+	LabelInstanceCPU = apis.Group + "/instance-cpu"
+	// +labels:bound
+	LabelInstanceCPUManufacturer = apis.Group + "/instance-cpu-manufacturer"
+	// +labels:bound
+	LabelInstanceCPUSustainedClockSpeedMhz = apis.Group + "/instance-cpu-sustained-clock-speed-mhz"
+	// +labels:bound
+	LabelInstanceMemory = apis.Group + "/instance-memory"
+	// +labels:bound
+	LabelInstanceEBSBandwidth = apis.Group + "/instance-ebs-bandwidth"
+	// +labels:bound
+	LabelInstanceNetworkBandwidth = apis.Group + "/instance-network-bandwidth"
+	// +labels:bound
+	LabelInstanceGPUName = apis.Group + "/instance-gpu-name"
+	// +labels:bound
+	LabelInstanceGPUManufacturer = apis.Group + "/instance-gpu-manufacturer"
+	// +labels:bound
+	LabelInstanceGPUCount = apis.Group + "/instance-gpu-count"
+	// +labels:bound
+	LabelInstanceGPUMemory = apis.Group + "/instance-gpu-memory"
+	// +labels:bound
+	LabelInstanceAcceleratorName = apis.Group + "/instance-accelerator-name"
+	// +labels:bound
+	LabelInstanceAcceleratorManufacturer = apis.Group + "/instance-accelerator-manufacturer"
+	// +labels:bound
+	LabelInstanceAcceleratorCount = apis.Group + "/instance-accelerator-count"
+	// +labels:bound
+	LabelNodeClass = apis.Group + "/ec2nodeclass"
+	// +labels:bound
+	LabelInstanceTenancy = apis.Group + "/instance-tenancy"
+	// +labels:bound
+	LabelPlacementGroupID = apis.Group + "/placement-group-id"
+	// +labels:bound
+	LabelPlacementGroupPartition = apis.Group + "/placement-group-partition"
 
 	LabelTopologyZoneID = "topology.k8s.aws/zone-id"
 	// LabelNvidiaGPUPresent is set on NVIDIA GPU instance types. See designs/nvidia-gpu-present-label.md.
@@ -184,13 +163,82 @@ var (
 	AnnotationInstanceProfile                = apis.Group + "/instance-profile-name"
 	AnnotationNVIDIAConsumableCapacity       = apis.Group + "/nvidia-consumable-capacity"
 
-	NodeClaimTagKey          = coreapis.Group + "/nodeclaim"
-	NameTagKey               = "Name"
-	NodePoolTagKey           = karpv1.NodePoolLabelKey
-	NodeClassTagKey          = LabelNodeClass
-	LaunchTemplateNamePrefix = apis.Group
-	EKSClusterNameTagKey     = "eks:eks-cluster-name"
+	NameTagKey = "Name"
 )
+
+// LabelOptions returns the AWS provider's label policy as a fresh list: core's options, with the EBS CSI driver's
+// zone label added as an alias of the zone label, followed by the AWS options. Binaries pass it to Register.
+func LabelOptions() []labels.Option {
+	opts := karpv1.LabelOptions()
+	for i := range opts {
+		if opts[i].Key == corev1.LabelTopologyZone {
+			opts[i].Aliases = append(opts[i].Aliases, "topology.ebs.csi.aws.com/zone")
+		}
+	}
+	return append(opts, awsOptions()...)
+}
+
+// awsOptions returns the AWS provider's own options. It omits the keys core already registers, which labels.Register would
+// reject as duplicates.
+func awsOptions() []labels.Option {
+	return []labels.Option{
+		{Domain: apis.Group},
+		// OSS Karpenter can share the karpenter.sh CRDs with EKS Auto Mode. EKS's keys are rejected in Go on the
+		// NodePools this binary owns (NodeClaims have no Go label check), and admission leaves the domain open for EKS.
+		{Domain: "eks.amazonaws.com", AdmissionUnrestricted: true},
+		{Key: LabelCapacityReservationID, Binds: []*string{&LabelCapacityReservationID, &cloudprovider.ReservationIDLabel}, DenyOn: []labels.Resource{labels.NodeOverlay}},
+		{Key: LabelCapacityReservationType, Binds: []*string{&LabelCapacityReservationType}, DenyOn: []labels.Resource{labels.NodeOverlay}},
+		{Key: LabelCapacityReservationInterruptible, Binds: []*string{&LabelCapacityReservationInterruptible}, DenyOn: []labels.Resource{labels.NodeOverlay}},
+		{Key: LabelInstanceHypervisor, Binds: []*string{&LabelInstanceHypervisor}},
+		{Key: LabelInstanceEncryptionInTransitSupported, Binds: []*string{&LabelInstanceEncryptionInTransitSupported}},
+		{Key: LabelInstanceCategory, Binds: []*string{&LabelInstanceCategory}},
+		{Key: LabelInstanceCapabilityFlex, Binds: []*string{&LabelInstanceCapabilityFlex}},
+		{Key: LabelInstanceFamily, Binds: []*string{&LabelInstanceFamily}},
+		{Key: LabelInstanceGeneration, Binds: []*string{&LabelInstanceGeneration}},
+		{Key: LabelInstanceSize, Binds: []*string{&LabelInstanceSize}},
+		{Key: LabelInstanceLocalNVME, Binds: []*string{&LabelInstanceLocalNVME}},
+		{Key: LabelInstanceCPU, Binds: []*string{&LabelInstanceCPU}},
+		{Key: LabelInstanceCPUManufacturer, Binds: []*string{&LabelInstanceCPUManufacturer}},
+		{Key: LabelInstanceCPUSustainedClockSpeedMhz, Binds: []*string{&LabelInstanceCPUSustainedClockSpeedMhz}},
+		{Key: LabelInstanceMemory, Binds: []*string{&LabelInstanceMemory}},
+		{Key: LabelInstanceEBSBandwidth, Binds: []*string{&LabelInstanceEBSBandwidth}},
+		{Key: LabelInstanceNetworkBandwidth, Binds: []*string{&LabelInstanceNetworkBandwidth}},
+		{Key: LabelInstanceGPUName, Binds: []*string{&LabelInstanceGPUName}},
+		{Key: LabelInstanceGPUManufacturer, Binds: []*string{&LabelInstanceGPUManufacturer}},
+		{Key: LabelInstanceGPUCount, Binds: []*string{&LabelInstanceGPUCount}},
+		{Key: LabelInstanceGPUMemory, Binds: []*string{&LabelInstanceGPUMemory}},
+		{Key: LabelNvidiaGPUPresent},
+		{Key: LabelInstanceAcceleratorName, Binds: []*string{&LabelInstanceAcceleratorName}},
+		{Key: LabelInstanceAcceleratorManufacturer, Binds: []*string{&LabelInstanceAcceleratorManufacturer}},
+		{Key: LabelInstanceAcceleratorCount, Binds: []*string{&LabelInstanceAcceleratorCount}},
+		{Key: LabelTopologyZoneID},
+		{Key: LabelInstanceTenancy, Binds: []*string{&LabelInstanceTenancy}, KnownValues: []string{string(ec2types.TenancyDefault), string(ec2types.TenancyDedicated)}},
+		// Karpenter sets the NodeClass label from the NodePool's nodeClassRef, so NodePools may not set it. It's
+		// well-known, so pods may select it (kubernetes-sigs/karpenter#3422).
+		{Key: LabelNodeClass, Binds: []*string{&LabelNodeClass}, DenyOn: []labels.Resource{labels.NodePool}},
+		{Key: LabelPlacementGroupID, Binds: []*string{&LabelPlacementGroupID}, DenyOn: []labels.Resource{labels.NodeOverlay}},
+		{Key: LabelPlacementGroupPartition, Binds: []*string{&LabelPlacementGroupPartition}, DenyOn: []labels.Resource{labels.NodeOverlay}},
+	}
+}
+
+// Register registers the label policy opts with labels.Register, then writes tagKeys into the tag-key vars, then adds
+// the reserved capacity labels, which read bound label vars, to cloudprovider.ReservedCapacityLabels. Binaries call it
+// once, as the first statement in main; a second call returns labels.Register's error and changes nothing.
+func Register(opts []labels.Option, tagKeys TagKeys) error {
+	if err := labels.Register(opts...); err != nil {
+		return err
+	}
+	registerTagKeys(tagKeys)
+	insertReservedCapacityLabels()
+	return nil
+}
+
+// insertReservedCapacityLabels adds the labels that only exist on reserved offerings to
+// cloudprovider.ReservedCapacityLabels. capacity-reservation-interruptible isn't one of them today, although only
+// reserved offerings carry it; that's a known gap, out of scope here.
+func insertReservedCapacityLabels() {
+	cloudprovider.ReservedCapacityLabels.Insert(LabelCapacityReservationID, LabelCapacityReservationType)
+}
 
 var trueValue = strconv.FormatBool(true)
 

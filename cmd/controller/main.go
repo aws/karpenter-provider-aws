@@ -34,6 +34,7 @@ import (
 )
 
 func main() {
+	lo.Must0(v1.Register(v1.LabelOptions(), v1.DefaultTagKeys()))
 	ctx, op := operator.NewOperator(coreoperator.NewOperator())
 
 	awsCloudProvider := cloudprovider.New(
