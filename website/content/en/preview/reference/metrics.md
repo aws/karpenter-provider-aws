@@ -1100,6 +1100,26 @@ Size in bytes of the rendered user data (raw, pre-base64) for the EC2NodeClass
 - Dimensions:
   - `nodeclass` — The name of the EC2NodeClass the metric was recorded for.
 
+### `karpenter_ec2nodeclasses_capacity_reservation_total_instances`
+Total number of instances a capacity reservation selected by the EC2NodeClass reserves capacity for, as reported by EC2.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `nodeclass` — The name of the EC2NodeClass the metric was recorded for.
+  - `capacity_reservation_id` — The ID of the capacity reservation.
+  - `instance_type` — The EC2 instance type, e.g. `m5.large`. See https://docs.aws.amazon.com/ec2/latest/instancetypes/.
+  - `zone` — The availability zone of the instance.
+
+### `karpenter_ec2nodeclasses_capacity_reservation_available_instances`
+Number of instances that can still be launched into a capacity reservation selected by the EC2NodeClass, as reported by EC2. Covers all usage of the reservation, not only instances launched by Karpenter.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `nodeclass` — The name of the EC2NodeClass the metric was recorded for.
+  - `capacity_reservation_id` — The ID of the capacity reservation.
+  - `instance_type` — The EC2 instance type, e.g. `m5.large`. See https://docs.aws.amazon.com/ec2/latest/instancetypes/.
+  - `zone` — The availability zone of the instance.
+
 ## Cluster Metrics
 
 ### `karpenter_cluster_utilization_percent`
