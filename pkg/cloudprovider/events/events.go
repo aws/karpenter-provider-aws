@@ -31,6 +31,16 @@ func NodePoolFailedToResolveNodeClass(nodePool *karpv1.NodePool) events.Event {
 	}
 }
 
+func NodePoolInstanceTypeCELResolutionFailed(nodePool *karpv1.NodePool, message string) events.Event {
+	return events.Event{
+		InvolvedObject: nodePool,
+		Type:           corev1.EventTypeWarning,
+		Reason:         "InstanceTypeCELResolutionFailed",
+		Message:        message,
+		DedupeValues:   []string{string(nodePool.UID)},
+	}
+}
+
 func NodePoolLikelyIncorrectRequirement(nodePool *karpv1.NodePool, key, hint string) events.Event {
 	return events.Event{
 		InvolvedObject: nodePool,

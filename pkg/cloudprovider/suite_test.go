@@ -342,6 +342,39 @@ var _ = Describe("CloudProvider", func() {
 		Expect(ok).To(BeTrue())
 		Expect(v).To(Equal(v1.EC2NodeClassHashVersion))
 	})
+	It("should warn each NodePool when a shared NodeClass excludes instance types due to CEL", func() {
+		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+			FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+		}))
+		nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
+			"maxPods": "vcpus == 192 ? -1 : 20",
+		})
+		secondNodePool := nodePool.DeepCopy()
+		secondNodePool.Name += "-shared"
+		ExpectApplied(ctx, env.Client, nodeClass, nodePool, secondNodePool)
+
+		eventRecorder := coretest.NewEventRecorder()
+		provider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, eventRecorder, env.Client, awsEnv.AMIProvider,
+			awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
+			testCABundle)
+		for _, pool := range []*karpv1.NodePool{nodePool, secondNodePool} {
+			instanceTypes, err := provider.GetInstanceTypes(ctx, pool)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(instanceTypes).NotTo(BeEmpty())
+			Expect(lo.ContainsBy(instanceTypes, func(it *corecloudprovider.InstanceType) bool {
+				return it.Name == "p5.48xlarge"
+			})).To(BeFalse())
+		}
+		warnings := eventRecorder.Events()
+		Expect(warnings).To(HaveLen(2))
+		for i, pool := range []*karpv1.NodePool{nodePool, secondNodePool} {
+			Expect(warnings[i].InvolvedObject).To(Equal(pool))
+			Expect(warnings[i].Type).To(Equal(corev1.EventTypeWarning))
+			Expect(warnings[i].Reason).To(Equal("InstanceTypeCELResolutionFailed"))
+			Expect(warnings[i].Message).To(ContainSubstring("resolving maxPods"))
+			Expect(warnings[i].DedupeValues).To(Equal([]string{string(pool.UID)}))
+		}
+	})
 	Context("Likely Incorrect Requirements", func() {
 		var eventRecorder *coretest.EventRecorder
 		var provider *cloudprovider.CloudProvider
@@ -579,6 +612,33 @@ var _ = Describe("CloudProvider", func() {
 		It("should ignore unsupported conditions", func() {
 			Expect(evaluate(corev1.NodeDiskPressure, corev1.ConditionTrue, "", time.Hour).Action).To(BeEmpty())
 		})
+	})
+	It("should keep an existing instance visible when its NodeClass CEL cannot resolve its instance type", func() {
+		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+			FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+		}))
+		nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
+			"maxPods": "vcpus - vcpus - 1",
+		})
+		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+		instance := test.EC2Instance(ec2types.Instance{
+			Tags: []ec2types.Tag{
+				{Key: aws.String(v1.NodePoolTagKey), Value: aws.String(nodePool.Name)},
+				{Key: aws.String(v1.NodeClassTagKey), Value: aws.String(nodeClass.Name)},
+			},
+		})
+		awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
+			Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
+		})
+		providerID := fake.ProviderID(aws.ToString(instance.InstanceId))
+		nodeClaims, err := cloudProvider.List(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nodeClaims).To(HaveLen(1))
+		Expect(nodeClaims[0].Status.ProviderID).To(Equal(providerID))
+
+		nodeClaim, err := cloudProvider.Get(ctx, providerID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nodeClaim.Status.ProviderID).To(Equal(providerID))
 	})
 	Context("Reboot", func() {
 		It("should reboot the instance via ec2:RebootInstances", func() {
