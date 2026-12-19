@@ -17,7 +17,9 @@ package cel
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -335,7 +337,9 @@ func (c *CELEnvironment) ResolveResourceMap(resourceMap map[string]string, varsF
 	var vars InstanceTypeVars
 	varsBuilt := false
 	resolved := make(map[string]string, len(resourceMap))
-	for k, v := range resourceMap {
+	// The first failing resource is included in the NodeClass validation message.
+	for _, k := range slices.Sorted(maps.Keys(resourceMap)) {
+		v := resourceMap[k]
 		if _, err := resource.ParseQuantity(v); err == nil {
 			resolved[k] = v
 			continue

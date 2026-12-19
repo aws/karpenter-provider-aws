@@ -15,9 +15,12 @@ limitations under the License.
 package instancetype
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -391,17 +394,21 @@ func (p *DefaultProvider) ValidateNodeClassExpressions(ctx context.Context, node
 	if len(p.instanceTypesInfo) == 0 {
 		return ErrInstanceTypesNotHydrated
 	}
-	var firstFailure error
-	for _, info := range p.instanceTypesInfo {
-		_, err := resolveNodeClassExpressions(ctx, p.celEnv, info, nodeClass, parsed)
+	// Keep the example for each failure stable across reconciles so the status message doesn't churn.
+	var kubeletFailure, volumeSizeFailure error
+	for _, name := range slices.Sorted(maps.Keys(p.instanceTypesInfo)) {
+		_, err := resolveNodeClassExpressions(ctx, p.celEnv, p.instanceTypesInfo[name], nodeClass, parsed)
 		if !errors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
 			return err
 		}
-		if firstFailure == nil {
-			firstFailure = err
+		if errors.Is(err, ErrBlockDeviceMappingExpression) {
+			volumeSizeFailure = cmp.Or(volumeSizeFailure, err)
+		} else {
+			kubeletFailure = cmp.Or(kubeletFailure, err)
 		}
 	}
-	return fmt.Errorf("no instance type can resolve all NodeClass CEL expressions: %w", firstFailure)
+	// Prefer kubelet failures, matching resolution order. The wrapped error also determines the condition reason.
+	return fmt.Errorf("no instance type can resolve all NodeClass CEL expressions: %w", cmp.Or(kubeletFailure, volumeSizeFailure))
 }
 
 func (p *DefaultProvider) cacheKey(nodeClass NodeClass) string {
