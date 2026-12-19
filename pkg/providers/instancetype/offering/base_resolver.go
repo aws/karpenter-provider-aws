@@ -192,10 +192,12 @@ func newCacheKeyBuilder(nodeClass NodeClass, zoneInfo []v1.ZoneInfo, shiftedZone
 	if pg != nil {
 		placementGroupHash, _ = hashstructure.Hash(pg.ID, hashstructure.FormatV2, nil)
 	}
+	// Only AL2023 changes compatibility (a1 is unsupported), so key on that bit rather than the whole family.
+	al2023Hash, _ := hashstructure.Hash(nodeClass.AMIFamily() == v1.AMIFamilyAL2023, hashstructure.FormatV2, nil)
 
 	b := &cacheKeyBuilder{
 		baseSuffix: fmt.Sprintf(
-			"%016x-%016x-%016x-%016x-%016x-%016x-%016x",
+			"%016x-%016x-%016x-%016x-%016x-%016x-%016x-%016x",
 			networkInterfaceHash,
 			subnetsHash,
 			shiftedZonesHash,
@@ -203,6 +205,7 @@ func newCacheKeyBuilder(nodeClass NodeClass, zoneInfo []v1.ZoneInfo, shiftedZone
 			enclavesEnabledHash,
 			nestedVirtualizationEnabledHash,
 			placementGroupHash,
+			al2023Hash,
 		),
 		capacityTypesHashes: make(map[capacityTypesKey]uint64, 4),
 	}
