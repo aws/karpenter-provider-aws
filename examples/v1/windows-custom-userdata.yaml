@@ -29,7 +29,7 @@ spec:
           operator: Gt
           values: ["2"]
       nodeClassRef:
-        group: karpenter.k8s.aws/v1
+        group: karpenter.k8s.aws
         kind: EC2NodeClass
         name: windows2022
 ---
