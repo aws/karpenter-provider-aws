@@ -1101,6 +1101,7 @@ func RegisterTests(minValuesPolicy options.MinValuesPolicy) bool {
 					{Key: v1.LabelInstanceCategory, Operator: corev1.NodeSelectorOpIn, Values: []string{"m"}},
 				},
 			})
+			NodeClass.Spec.SubnetSelectorTerms[0].Tags["Name"] = "*Private*"
 			NodeClass.Spec.NetworkInterfaces = []*v1.NetworkInterface{
 				{NetworkCardIndex: 0, DeviceIndex: 0, InterfaceType: v1.InterfaceTypeInterface},
 				{NetworkCardIndex: 0, DeviceIndex: 1, InterfaceType: v1.InterfaceTypeEFAOnly},
