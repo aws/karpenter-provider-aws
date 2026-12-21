@@ -19,12 +19,14 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"dario.cat/mergo"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -3870,6 +3872,131 @@ var _ = Describe("InstanceTypeProvider", func() {
 				Expect(o.Available).To(BeFalse())
 				Expect(o.Compatible).To(Equal(o.CapacityType() == karpv1.CapacityTypeSpot))
 			}
+		})
+		It("should return the same offerings for the same input for a partition placement group", func() {
+			offerings := corecloudprovider.Offerings{
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeSpot, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+			}
+			resolver := &offering.PlacementGroupResolver{}
+			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 3}
+			first := resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+			second := resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+			Expect(second).To(HaveLen(6))
+			for i := range first {
+				Expect(second[i]).To(BeIdenticalTo(first[i]))
+			}
+
+			wider := resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, &placementgroup.PlacementGroup{ID: "pg-2", Strategy: placementgroup.StrategyPartition, PartitionCount: 4}, nil)
+			Expect(wider).To(HaveLen(8))
+			Expect(lo.Uniq(lo.Map(wider, func(o *corecloudprovider.Offering, _ int) string {
+				return o.Requirements.Get(v1.LabelPlacementGroupPartition).Any()
+			}))).To(HaveLen(4))
+		})
+		It("should rebuild a reserved offering's partition placement group copies on every call", func() {
+			offerings := corecloudprovider.Offerings{
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeReserved, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+			}
+			resolver := &offering.PlacementGroupResolver{}
+			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 2}
+			first := resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+			second := resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+			Expect(second).To(HaveLen(2))
+			for i := range first {
+				Expect(second[i]).ToNot(BeIdenticalTo(first[i]))
+			}
+		})
+		It("should return the same partition placement group copies to concurrent callers that all miss", func() {
+			offerings := corecloudprovider.Offerings{
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+				{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeSpot, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true},
+			}
+			resolver := &offering.PlacementGroupResolver{}
+			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 3}
+			results := make([]corecloudprovider.Offerings, 64)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Add(1)
+				go func() {
+					defer GinkgoRecover()
+					defer wg.Done()
+					results[i] = resolver.ResolveOfferings(ctx, nil, offerings, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+				}()
+			}
+			wg.Wait()
+			for _, result := range results {
+				Expect(result).To(HaveLen(6))
+				for i := range result {
+					Expect(result[i]).To(BeIdenticalTo(results[0][i]))
+				}
+			}
+		})
+		It("should build new partition placement group copies when the source offering is rebuilt", func() {
+			reqs := scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"})
+			resolver := &offering.PlacementGroupResolver{}
+			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 2}
+			source := &corecloudprovider.Offering{Requirements: reqs, Available: true}
+			first := resolver.ResolveOfferings(ctx, nil, corecloudprovider.Offerings{source}, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+			// the base resolver replaces an offering rather than mutating it, e.g. when it becomes unavailable
+			rebuilt := &corecloudprovider.Offering{Requirements: reqs, Available: false}
+			second := resolver.ResolveOfferings(ctx, nil, corecloudprovider.Offerings{rebuilt}, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)
+			Expect(second).To(HaveLen(2))
+			for i := range second {
+				Expect(second[i]).ToNot(BeIdenticalTo(first[i]))
+				Expect(second[i].Available).To(BeFalse())
+				Expect(first[i].Available).To(BeTrue())
+			}
+		})
+		It("should release an offering's partition placement group copies once the offering is collected", func() {
+			resolver := &offering.PlacementGroupResolver{}
+			pg := &placementgroup.PlacementGroup{ID: "pg-1", Strategy: placementgroup.StrategyPartition, PartitionCount: 2}
+			copied := func() weak.Pointer[corecloudprovider.Offering] {
+				source := &corecloudprovider.Offering{Requirements: scheduling.NewLabelRequirements(map[string]string{karpv1.CapacityTypeLabelKey: karpv1.CapacityTypeOnDemand, corev1.LabelTopologyZone: "test-zone-1a"}), Available: true}
+				copied := weak.Make(resolver.ResolveOfferings(ctx, nil, corecloudprovider.Offerings{source}, ec2types.InstanceTypeInfo{}, nil, nil, nil, pg, nil)[0])
+				// only the resolver holds the copy now, and it keeps it for as long as the source is alive
+				runtime.GC()
+				Expect(copied.Value()).ToNot(BeNil())
+				runtime.KeepAlive(source)
+				return copied
+			}()
+			// if a copy pointed back to its source, the source would never be freed and this would time out
+			Eventually(func() bool {
+				runtime.GC()
+				return copied.Value() == nil
+			}).WithTimeout(10 * time.Second).WithPolling(20 * time.Millisecond).Should(BeTrue())
+		})
+		It("should return the same requirements and offerings across List calls for a partition placement group NodeClass", func() {
+			awsEnv.EC2API.DescribePlacementGroupsOutput.Set(&ec2.DescribePlacementGroupsOutput{
+				PlacementGroups: []ec2types.PlacementGroup{{
+					GroupId:        lo.ToPtr("pg-partition456"),
+					GroupName:      lo.ToPtr("my-partition-pg"),
+					State:          ec2types.PlacementGroupStateAvailable,
+					Strategy:       ec2types.PlacementStrategyPartition,
+					PartitionCount: lo.ToPtr[int32](7),
+				}},
+			})
+			nodeClass.Spec.PlacementGroupSelector = &v1.PlacementGroupSelector{Name: lo.ToPtr("my-partition-pg")}
+			ExpectApplied(ctx, env.Client, nodeClass)
+			first, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+			Expect(err).ToNot(HaveOccurred())
+			second, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(second).To(HaveLen(len(first)))
+			partitioned := 0
+			for i := range first {
+				Expect(second[i].Name).To(Equal(first[i].Name))
+				Expect(reflect.ValueOf(second[i].Requirements).Pointer()).To(Equal(reflect.ValueOf(first[i].Requirements).Pointer()), "%s requirements were rebuilt", first[i].Name)
+				for j, o := range first[i].Offerings {
+					if o.CapacityType() == karpv1.CapacityTypeReserved {
+						continue
+					}
+					Expect(second[i].Offerings[j]).To(BeIdenticalTo(o), "%s offering %d was rebuilt", first[i].Name, j)
+					if o.Requirements.Has(v1.LabelPlacementGroupPartition) {
+						partitioned++
+					}
+				}
+			}
+			Expect(partitioned).ToNot(BeZero())
 		})
 	})
 	Context("Undecodable Kubelet Configuration", func() {
