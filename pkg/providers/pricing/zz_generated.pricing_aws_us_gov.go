@@ -16,7 +16,7 @@ limitations under the License.
 
 package pricing
 
-// generated at 2026-11-09T13:19:00Z for us-east-1
+// generated at 2026-12-21T13:16:51Z for us-east-1
 
 import ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 
@@ -371,6 +371,9 @@ var InitialOnDemandPricesUSGov = map[string]map[ec2types.InstanceType]float64{
 		// g6 family
 		"g6.12xlarge": 5.800030, "g6.16xlarge": 4.281450, "g6.24xlarge": 8.413670, "g6.2xlarge": 1.232200,
 		"g6.48xlarge": 16.827340, "g6.4xlarge": 1.667810, "g6.8xlarge": 2.539030, "g6.xlarge": 1.014400,
+		// g7 family
+		"g7.12xlarge": 8.984790, "g7.24xlarge": 17.969590, "g7.2xlarge": 3.176300, "g7.48xlarge": 35.939180,
+		"g7.4xlarge": 3.834350, "g7.8xlarge": 5.150450, "g7.metal": 39.533100,
 		// gr6 family
 		"gr6.4xlarge": 1.940100, "gr6.8xlarge": 3.083590,
 		// hpc6a family
