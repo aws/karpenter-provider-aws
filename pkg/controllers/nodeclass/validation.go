@@ -645,7 +645,12 @@ func (v *Validation) getPrioritizedInstanceTypes(ctx context.Context, nodeClass 
 	}) {
 		compatibleInstanceTypes = v.getFallbackInstanceTypes(instanceTypes)
 	}
-	return getAMICompatibleInstanceTypes(compatibleInstanceTypes, nodeClass), nil
+	// The dry-run uses the first instance type, so pick the cheapest on-demand one, like a real launch would.
+	// Otherwise a policy that only allows some instance types (for example an SCP that denies large sizes) can
+	// fail validation for the whole NodeClass with a type that would never be launched.
+	return cloudprovider.InstanceTypes(getAMICompatibleInstanceTypes(compatibleInstanceTypes, nodeClass)).OrderByPrice(
+		scheduling.NewRequirements(scheduling.NewRequirement(karpv1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, karpv1.CapacityTypeOnDemand)),
+	), nil
 }
 
 func (v *Validation) getFallbackInstanceTypes(instanceTypes []*cloudprovider.InstanceType) []*cloudprovider.InstanceType {
