@@ -274,6 +274,32 @@ When a node is launched by Karpenter, it is assigned to a subnet within your VPC
 
 For more troubleshooting information on why your pod may have a `FailedCreateSandbox` error, view the [EKS CreatePodSandbox Knowledge Center Post](https://repost.aws/knowledge-center/eks-failed-create-pod-sandbox).
 
+### Pods stay Pending or ContainerCreating because a zone's subnets are out of IP addresses
+
+Karpenter launches each node into one of the subnets that the [`subnetSelectorTerms`]({{<ref "./concepts/nodeclasses#specsubnetselectorterms" >}}) of its `EC2NodeClass` select. When a launch fails because a subnet has no free IP addresses, Karpenter marks that subnet unavailable for 3 minutes. Once every subnet the `EC2NodeClass` selects in a zone is marked, Karpenter stops launching nodes into that zone. A pod that can run in another zone is placed there. A pod that can only run in the full zone, for example because of a node selector, a volume or a topology spread constraint, stays `Pending`. If a node did launch but its subnet ran out of IP addresses for pods, the pods stay in `ContainerCreating` (see [IP exhaustion in a subnet](#ip-exhaustion-in-a-subnet)).
+
+You can confirm it in several places.
+- The `EC2NodeClass` has a `SubnetsExhausted` Warning event that names the zone and its subnets:
+  ```bash
+  kubectl get events --field-selector reason=SubnetsExhausted
+  ```
+- The pending pod's `FailedScheduling` event ends with `unavailable offerings: zone <zone>: all subnets are out of free IP addresses (<N> instance types)`. See [the unavailable offering reasons](#unavailable-offering-reasons).
+- The controller logs `marking subnet unavailable, it has no free IP addresses` with the subnet ID and zone.
+- The metrics show it before launches start to fail. `karpenter_subnets_available_ip_addresses` approaches 0 for the full subnets, and `karpenter_cloudprovider_instance_launch_failures_total{reason="InsufficientFreeAddressesInSubnet"}` counts failed launches by zone. For example, these alert when any selected subnet is more than 90% used, or when launches failed for lack of IP addresses in the last 15 minutes:
+  ```
+  max by (subnet_id, zone) (1 - karpenter_subnets_available_ip_addresses / karpenter_subnets_usable_ip_addresses) > 0.9
+  sum by (zone) (increase(karpenter_cloudprovider_instance_launch_failures_total{reason="InsufficientFreeAddressesInSubnet"}[15m])) > 0
+  ```
+  Look at each subnet rather than a cluster total. A cluster can have plenty of free addresses overall while every subnet in one zone is full.
+
+##### Solutions
+
+1. Add IP address space. [Associate a secondary CIDR block](https://docs.aws.amazon.com/vpc/latest/userguide/modify-vpcs.html#add-ipv4-cidr) with the VPC, create larger subnets in the affected zone, and tag them so the `EC2NodeClass` selects them.
+2. Give pods their own subnets with [custom networking](https://docs.aws.amazon.com/eks/latest/userguide/cni-custom-network.html), so nodes and pods don't compete for the same addresses.
+3. Allow more zones. Select subnets in more zones in the `EC2NodeClass`, and relax node selectors, affinities or topology spread constraints that pin pods to the full zone.
+4. Free addresses that are held but unused. For example, lower the VPC CNI warm pool settings (`WARM_IP_TARGET`, `WARM_ENI_TARGET`), or delete unused network interfaces in the subnet.
+5. [Run your EKS cluster on IPv6](https://aws.github.io/aws-eks-best-practices/networking/ipv6/).
+
 ### Windows pods are failing with `FailedCreatedPodSandbox`
 
 The following solution(s) may resolve your issue if you are seeing an error similar to the following when attempting to launch Windows pods. This error typically occurs if you have not enabled Windows support.
@@ -472,6 +498,25 @@ This error suggests that there is no instance type available that meets the pod'
 Combining `karpenter.k8s.aws/instance-family` with `karpenter.k8s.aws/instance-size` can also collapse the NodePool to a single instance type (for example family `g6` and size `xlarge` is only `g6.xlarge`). When EC2 returns `InsufficientInstanceCapacity` for that type in every configured AZ, Karpenter marks the offering unavailable and then logs `skipping, nodepool requirements filtered out all instance types` / emits `NoCompatibleInstanceTypes`. Include at least two sizes (or a second family that draws from a different capacity pool) so CreateFleet can fail over. `minValues` is not a substitute: under Strict it fails scheduling on a one-SKU pool.
 
 The phrase `had a required offering` pertains to the availability of an instance type in a specific location, such as an availability zone. This error can occur if a pod is restricted to a particular availability zone. For instance, consider a pod in a stateful set that previously had an EBS volume attached. If the subnet where the pod is scheduled changes, the pod might end up in a different availability zone than the EBS volume it needs to attach to. This mismatch in availability zones can lead to an error related to the required offering.
+
+#### Unavailable offering reasons
+
+When every offering a pod could use is unavailable for now, the message ends with `unavailable offerings:` and up to 5 reasons separated by `;`. Reasons are grouped by cause, show how many instance types each covers, and are listed most common first. For example:
+
+```
+Failed to schedule pod, no instance type had enough resources or had a required offering, requirements=..., unavailable offerings: zone us-west-2a: recent on-demand launch failure (InsufficientInstanceCapacity) (40 instance types)
+```
+
+| Reason | Meaning | What to do |
+| --- | --- | --- |
+| `zone <zone>: all subnets are out of free IP addresses` | Every subnet the `EC2NodeClass` selects in the zone ran out of IPs | See [Pods stay Pending or ContainerCreating because a zone's subnets are out of IP addresses](#pods-stay-pending-or-containercreating-because-a-zones-subnets-are-out-of-ip-addresses) |
+| `zone <zone>: recent <capacity-type> launch failure (<code>)` | EC2 recently returned an insufficient capacity error, for example `InsufficientInstanceCapacity`, for these instance types in the zone | Allow more instance types, zones or capacity types. Karpenter retries after a few minutes |
+| `zone <zone>: recent <capacity-type> launch failure in placement group <id> (<code>)` | The same, for launches into a placement group | Allow more instance types, or check the placement group's limits |
+| `<capacity-type>: capacity type unavailable after a recent launch failure` | EC2 rejected the whole capacity type, for example spot after `MaxSpotInstanceCountExceeded` | Raise the quota, or allow another capacity type |
+| `zone <zone>: zonal shift in progress` | An ARC zonal shift is active for the zone | Wait for the shift to end, or allow other zones |
+| `zone <zone>: no <capacity-type> price` | Karpenter has no price for these offerings | Check pricing access (`pricing:GetProducts`, `ec2:DescribeSpotPriceHistory`) |
+| `capacity reservation <id>: expiring` | The capacity reservation is about to expire | Use another reservation or capacity type |
+| `capacity reservation <id>: recently unavailable (<code>)` | A launch into the reservation recently failed | Check the reservation's available instance count |
 
 ### Pods requesting `nvidia.com/gpu` are not scheduled on g6f fractional GPU instances
 
