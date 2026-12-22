@@ -77,6 +77,7 @@ func registerSecurityGroup() bool {
 		})
 
 		It("should update the EC2NodeClass status security groups", func() {
+			useResourceIDSelectors(NodeClass, Env)
 			Env.ExpectCreated(NodeClass)
 			EventuallyExpectSecurityGroups(Env, NodeClass)
 			ExpectStatusConditions(Env, Env.Client, 1*time.Minute, NodeClass, status.Condition{Type: v1.ConditionTypeSecurityGroupsReady, Status: metav1.ConditionTrue})
@@ -106,8 +107,8 @@ func EventuallyExpectSecurityGroups(env *aws.Environment, nodeClass *v1.EC2NodeC
 	Eventually(func(g Gomega) {
 		temp := &v1.EC2NodeClass{}
 		g.Expect(env.Client.Get(env, client.ObjectKeyFromObject(nodeClass), temp)).To(Succeed())
-		g.Expect(sets.New(lo.Map(temp.Status.SecurityGroups, func(s v1.SecurityGroup, _ int) string {
+		g.Expect(lo.Map(temp.Status.SecurityGroups, func(s v1.SecurityGroup, _ int) string {
 			return s.ID
-		})...).Equal(ids))
+		})).To(ConsistOf(sets.List(ids)))
 	}).WithTimeout(10 * time.Second).Should(Succeed())
 }
