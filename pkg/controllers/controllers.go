@@ -129,6 +129,7 @@ func NewControllers(
 		controllers = append(controllers, instancestatuscontroller.NewController(kubeClient, clk, cloudProvider, instanceStatusProvider))
 	}
 	if crmigration.Enabled(ctx) {
+		cloudprovider.ReservedCapacityLabels.Insert(v1.LabelCapacityReservationInterruptible)
 		controllers = append(controllers, crmigration.NewController(clk, kubeClient, instanceProvider, capacityReservationProvider, recorder))
 	}
 	if options.FromContext(ctx).InterruptionQueue != "" {
