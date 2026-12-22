@@ -51,6 +51,12 @@ If you have another option for using IAM credentials with workloads (e.g. [kube2
 
 {{% script file="./content/en/{VERSION}/getting-started/migrating-from-cas/scripts/step04-controller-iam.sh" language="bash" %}}
 
+{{% alert title="Note" color="warning" %}}
+This policy matches the controller policies in the [CloudFormation template]({{< relref "../../reference/cloudformation/" >}}) used by Getting Started, so the controller can only modify resources tagged for this cluster.
+If you created `KarpenterControllerRole-${CLUSTER_NAME}` with an earlier version of this guide, its policy allows `ec2:CreateTags`, `ec2:DeleteLaunchTemplate`, and `ec2:TerminateInstances` on resources outside this cluster.
+Replace it by running the `controller-policy.json` and `aws iam put-role-policy` commands above.
+{{% /alert %}}
+
 ## Add tags to subnets and security groups
 
 We need to add tags to our nodegroup subnets so Karpenter will know which subnets to use.
