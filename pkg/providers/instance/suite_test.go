@@ -16,6 +16,7 @@ package instance_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -689,6 +690,35 @@ var _ = Describe("InstanceProvider", func() {
 
 		after := counterValue("karpenter_cloudprovider_instance_launch_failures_total", labels)
 		Expect(after - before).To(Equal(float64(1)))
+	})
+	It("should return a VolumeTypeNotAvailableInZone create error without marking offerings unavailable", func() {
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
+			Instances: []ec2types.CreateFleetInstance{},
+			Errors: []ec2types.CreateFleetError{
+				{
+					ErrorCode:    lo.ToPtr("VolumeTypeNotAvailableInZone"),
+					ErrorMessage: lo.ToPtr("Instance launch can not be fulfilled as 'gp3a' volumes are not supported in this zone."),
+					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+						Overrides: &ec2types.FleetLaunchTemplateOverrides{
+							InstanceType:     "m5.xlarge",
+							AvailabilityZone: lo.ToPtr("test-zone-1a"),
+						},
+					},
+				},
+			},
+		})
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeFalse())
+		createErr := &corecloudprovider.CreateError{}
+		Expect(errors.As(err, &createErr)).To(BeTrue())
+		Expect(createErr.ConditionReason).To(Equal("VolumeTypeNotAvailableInZone"))
+		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.xlarge", "test-zone-1a",
+			test.GetSubnetsFromZone("test-zone-1a", nodeClass.ZoneInfo()), karpv1.CapacityTypeOnDemand)).To(BeFalse())
 	})
 	It("should treat instances which launched into open ODCRs as on-demand when the ReservedCapacity gate is disabled", func() {
 		id := fake.InstanceID()

@@ -50,6 +50,7 @@ type CapacityPool struct {
 // pollute each other.
 type EC2Behavior struct {
 	DescribeCapacityReservationsOutput   AtomicPtr[ec2.DescribeCapacityReservationsOutput]
+	DescribeCapacityReservationsInputs   AtomicPtrSlice[ec2.DescribeCapacityReservationsInput]
 	DescribePlacementGroupsOutput        AtomicPtr[ec2.DescribePlacementGroupsOutput]
 	DescribeImagesOutput                 AtomicPtr[ec2.DescribeImagesOutput]
 	DescribeLaunchTemplatesOutput        AtomicPtr[ec2.DescribeLaunchTemplatesOutput]
@@ -77,6 +78,9 @@ type EC2Behavior struct {
 	Subnets                               sync.Map
 	LaunchTemplates                       sync.Map
 	launchTemplatesToCapacityReservations sync.Map // map[lt-id]cr-id
+	// InvalidCapacityReservationIDs fails DescribeCapacityReservations with the mapped EC2 error code when any requested
+	// ID is in it, as EC2 does.
+	InvalidCapacityReservationIDs sync.Map // map[cr-id]error code
 }
 
 type EC2API struct {
@@ -94,6 +98,7 @@ var DefaultSupportedUsageClasses = []ec2types.UsageClassType{ec2types.UsageClass
 // Reset must be called between tests otherwise tests will pollute
 // each other.
 func (e *EC2API) Reset() {
+	e.DescribeCapacityReservationsInputs.Reset()
 	e.DescribeImagesOutput.Reset()
 	e.DescribeLaunchTemplatesOutput.Reset()
 	e.DescribeInstanceTypesOutput.Reset()
@@ -121,6 +126,10 @@ func (e *EC2API) Reset() {
 	})
 	e.LaunchTemplates.Range(func(k, v any) bool {
 		e.LaunchTemplates.Delete(k)
+		return true
+	})
+	e.InvalidCapacityReservationIDs.Range(func(k, v any) bool {
+		e.InvalidCapacityReservationIDs.Delete(k)
 		return true
 	})
 	e.InsufficientCapacityPools.Reset()
@@ -458,9 +467,15 @@ func (e *EC2API) DescribePlacementGroups(_ context.Context, input *ec2.DescribeP
 }
 
 func (e *EC2API) DescribeCapacityReservations(ctx context.Context, input *ec2.DescribeCapacityReservationsInput, _ ...func(*ec2.Options)) (*ec2.DescribeCapacityReservationsOutput, error) {
+	e.DescribeCapacityReservationsInputs.Add(input)
 	if !e.NextError.IsNil() {
 		defer e.NextError.Reset()
 		return nil, e.NextError.Get()
+	}
+	for _, id := range input.CapacityReservationIds {
+		if code, ok := e.InvalidCapacityReservationIDs.Load(id); ok {
+			return nil, &smithy.GenericAPIError{Code: code.(string), Message: fmt.Sprintf("The capacity reservation ID '%s' is invalid", id)}
+		}
 	}
 	if !e.DescribeCapacityReservationsOutput.IsNil() {
 		out := e.DescribeCapacityReservationsOutput.Clone()

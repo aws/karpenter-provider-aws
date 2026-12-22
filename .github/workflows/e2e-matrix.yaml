@@ -13,6 +13,9 @@ on:
         required: true
       git_ref:
         type: string
+      branch:
+        description: "Branch git_ref is on (a PR's base branch), shown in the Slack summary"
+        type: string
       workflow_trigger:
         type: string
         required: true
@@ -34,7 +37,6 @@ on:
       k8s_version:
         type: choice
         options:
-          - "1.31"
           - "1.32"
           - "1.33"
           - "1.34"
@@ -51,7 +53,79 @@ on:
 #   2. Upstream Karpenter repo triggered the job by workflow_run, which requires maintainer check to succeed
 #   3. Downstream fork triggered the job through dispatch and has set 'ENABLE_E2E' in repo environment variables
 jobs:
+  # A /karpenter snapshot on a release-v* PR runs main's copy of this workflow. Test git_ref with the
+  # suites it has and at no newer k8s version than its own copy of this workflow defaults to.
+  config:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      suites: ${{ steps.config.outputs.suites }}
+      k8s_version: ${{ steps.config.outputs.k8s_version }}
+      upgrade_from: ${{ steps.config.outputs.upgrade_from }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.git_ref }}
+      - id: config
+        shell: bash
+        env:
+          GIT_REF: ${{ inputs.git_ref }}
+          K8S_VERSION: ${{ inputs.k8s_version }}
+          REGION: ${{ inputs.region }}
+          # source: aws runs test/suites/<name> from this repo, upstream runs karpenter core's suite, all runs both.
+          # LAX is the only local zone available in the CI account, therefore LocalZone only uses us-west-2.
+          SUITES: |
+            - {name: IPv6, source: aws}
+            - {name: AMI, source: aws}
+            - {name: Scheduling-BestEffort, source: aws}
+            - {name: Scheduling-Strict, source: aws}
+            - {name: Storage, source: aws}
+            - {name: Integration, source: all}
+            - {name: NodeClaim, source: all}
+            - {name: Consolidation, source: aws}
+            - {name: Interruption, source: aws}
+            - {name: Drift, source: all}
+            - {name: Expiration, source: upstream}
+            - {name: Chaos, source: upstream}
+            - {name: Termination, source: upstream}
+            - {name: Repair, source: all}
+            - {name: LegacyRepair, source: aws}
+            - {name: Reboot, source: upstream}
+            - {name: LocalZone, source: aws, region: us-west-2}
+        run: |
+          set -euo pipefail
+          k8s_version="$K8S_VERSION"
+          ref_default="$(yq '.on.workflow_call.inputs.k8s_version.default // ""' .github/workflows/e2e-matrix.yaml)"
+          if [[ -n "$GIT_REF" && -n "$ref_default" ]]; then
+            k8s_version="$(printf '%s\n%s\n' "$K8S_VERSION" "$ref_default" | sort -V | head -n 1)"
+          fi
+          suites='[]'
+          while read -r suite; do
+            name="$(jq -r .name <<< "$suite")"
+            source="$(jq -r .source <<< "$suite")"
+            if [[ "$source" != 'upstream' && ! -d "test/suites/${name,,}" ]]; then
+              echo "::notice::skipping $name: $GIT_REF has no test/suites/${name,,}"
+              continue
+            fi
+            suites="$(jq -c --argjson s "$suite" --arg region "$REGION" '. + [{region: $region} + $s]' <<< "$suites")"
+          done < <(yq -o=json -I=0 '.[]' <<< "$SUITES")
+          # Release branches pin their upgrade starting point; main passes its own output through, which means no pin
+          upgrade_from="$(yq '.jobs.e2e-upgrade.with.from_git_ref // "" | select(test("^\\$\\{\\{") | not) // ""' .github/workflows/e2e-matrix.yaml)"
+          if [[ ! "$upgrade_from" =~ ^([0-9a-f]{40}|v[0-9]+\.[0-9]+\.[0-9]+)?$ ]]; then
+            echo "::error::from_git_ref '$upgrade_from' is not a full commit SHA or vX.Y.Z tag"
+            exit 1
+          fi
+          echo "k8s_version=$k8s_version"
+          echo "suites=$suites"
+          echo "upgrade_from=$upgrade_from"
+          {
+            echo "k8s_version=$k8s_version"
+            echo "suites=$suites"
+            echo "upgrade_from=$upgrade_from"
+          } >> "$GITHUB_OUTPUT"
   e2e:
+    needs: [config]
     permissions:
       id-token: write # aws-actions/configure-aws-credentials@v4.0.1
       statuses: write # ./.github/actions/commit-status/start
@@ -59,80 +133,30 @@ jobs:
       fail-fast: false
       max-parallel: ${{ inputs.parallelism || 100 }}
       matrix:
-        suite:
-          - name: IPv6
-            region: ${{ inputs.region }}
-            source: aws
-          - name: AMI
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Scheduling-BestEffort
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Scheduling-Strict
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Storage
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Integration
-            region: ${{ inputs.region }}
-            source: all
-          - name: NodeClaim
-            region: ${{ inputs.region }}
-            source: all
-          - name: Consolidation
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Interruption
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Drift
-            region: ${{ inputs.region }}
-            source: all
-          - name: Expiration
-            region: ${{ inputs.region }}
-            source: upstream
-          - name: Chaos
-            region: ${{ inputs.region }}
-            source: upstream
-          - name: Termination
-            region: ${{ inputs.region }}
-            source: upstream
-          - name: Repair
-            region: ${{ inputs.region }}
-            source: all
-          - name: LegacyRepair
-            region: ${{ inputs.region }}
-            source: aws
-          - name: Reboot
-            region: ${{ inputs.region }}
-            source: upstream
-          - name: LocalZone
-            # LAX is the only local zone available in the CI account, therefore only use us-west-2
-            region: us-west-2
-            source: aws
+        suite: ${{ fromJSON(needs.config.outputs.suites) }}
     uses: ./.github/workflows/e2e.yaml
     with:
       suite: ${{ matrix.suite.name }}
       git_ref: ${{ inputs.git_ref }}
       region: ${{ matrix.suite.region }}
-      k8s_version: ${{ inputs.k8s_version }}
+      k8s_version: ${{ needs.config.outputs.k8s_version }}
       cleanup: ${{ inputs.cleanup }}
       workflow_trigger: ${{ inputs.workflow_trigger }}
       source: ${{ matrix.suite.source }}
     secrets:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
   e2e-upgrade:
+    needs: [config]
     permissions:
       contents: read # e2e-upgrade.yaml resolve from_git_ref (gh release view)
       id-token: write # aws-actions/configure-aws-credentials@v4.0.1
       statuses: write # ./.github/actions/commit-status/start
     uses: ./.github/workflows/e2e-upgrade.yaml
     with:
+      from_git_ref: ${{ needs.config.outputs.upgrade_from }}
       to_git_ref: ${{ inputs.git_ref }}
       region: ${{ inputs.region }}
-      k8s_version: ${{ inputs.k8s_version }}
+      k8s_version: ${{ needs.config.outputs.k8s_version }}
       cleanup: ${{ inputs.cleanup }}
       workflow_trigger: ${{ inputs.workflow_trigger }}
       source: all
@@ -159,14 +183,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           shopt -s nullglob
           run_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
+          branch="${BRANCH:-$GITHUB_REF_NAME}"
           if [[ "${{ github.event_name }}" == "schedule" ]]; then
-            ctx="periodic run"
+            ctx="periodic run on ${branch#release-} branch"
           else
-            ctx="run for ${GITHUB_SHA::7}"
+            ctx="run for $(git rev-parse --short=7 HEAD) on ${branch#release-} branch"
           fi
 
           # Map each failed suite to its own job URL (all suites share one run, so link the per-suite job)

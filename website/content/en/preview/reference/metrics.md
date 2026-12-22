@@ -1227,6 +1227,25 @@ Size of the request batch per batcher
 - Dimensions:
   - `batcher` — The name of the request batcher the metric was recorded for, e.g. `create_fleet`, `terminate_instances`.
 
+## AWS Api Metrics
+
+### `karpenter_aws_api_request_throttles_total`
+Number of AWS API request attempts throttled by AWS, including attempts the SDK retried successfully. Labeled by service and action.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: BETA
+- Dimensions:
+  - `service` — The AWS service, for example EC2 or SSM.
+  - `action` — The AWS API action, for example DescribeCapacityReservations.
+
+### `karpenter_aws_api_request_errors_total`
+Number of AWS API request attempts that failed with an error other than throttling, including attempts the SDK retried. Labeled by service, action and the AWS error code.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: BETA
+- Dimensions:
+  - `service` — The AWS service, for example EC2 or SSM.
+  - `action` — The AWS API action, for example DescribeCapacityReservations.
+  - `code` — The AWS error code, for example InsufficientInstanceCapacity or UnauthorizedOperation.
+
 ## Controller Runtime Metrics
 
 ### `controller_runtime_terminal_reconcile_errors_total`
