@@ -135,7 +135,7 @@ spec:
                   resource: limits.memory
           {{- end }}
             - name: FEATURE_GATES
-              value: "ReservedCapacity={{ .Values.settings.featureGates.reservedCapacity }},SpotToSpotConsolidation={{ .Values.settings.featureGates.spotToSpotConsolidation }},NodeRepair={{ .Values.settings.featureGates.nodeRepair }},NodeOverlay={{ .Values.settings.featureGates.nodeOverlay }},StaticCapacity={{ .Values.settings.featureGates.staticCapacity }},CapacityBuffer={{ .Values.settings.featureGates.capacityBuffer }},TerminateFirstDrift={{ .Values.settings.featureGates.terminateFirstDrift }},TerminateFirstRepair={{ .Values.settings.featureGates.terminateFirstRepair }},PodDeletionCostManagement={{ .Values.settings.featureGates.podDeletionCostManagement }},PredictionEnabled={{ .Values.settings.featureGates.predictionEnabled | default false }},NodePoolDriftBackoff={{ .Values.settings.featureGates.nodePoolDriftBackoff | default false }}"
+              value: "ReservedCapacity={{ .Values.settings.featureGates.reservedCapacity }},SpotToSpotConsolidation={{ .Values.settings.featureGates.spotToSpotConsolidation }},NodeRepair={{ .Values.settings.featureGates.nodeRepair }},NodeOverlay={{ .Values.settings.featureGates.nodeOverlay }},StaticCapacity={{ .Values.settings.featureGates.staticCapacity }},CapacityBuffer={{ .Values.settings.featureGates.capacityBuffer }},TerminateFirstDrift={{ .Values.settings.featureGates.terminateFirstDrift }},TerminateFirstRepair={{ .Values.settings.featureGates.terminateFirstRepair }},PodDeletionCostManagement={{ .Values.settings.featureGates.podDeletionCostManagement }},PredictionEnabled={{ .Values.settings.featureGates.predictionEnabled | default false }},NodePoolDriftBackoff={{ .Values.settings.featureGates.nodePoolDriftBackoff | default false }},InPlaceDrift={{ .Values.settings.featureGates.inPlaceDrift | default false }}"
             - name: AWS_FEATURE_GATES
               value: "NodeClassCEL={{ .Values.settings.awsFeatureGates.nodeClassCEL }},DRANVIDIAGPU={{ $dra.draNVIDIAGPU }},DRAEFA={{ $dra.draEFA }},RebootForRepair={{ .Values.settings.awsFeatureGates.rebootForRepair }},ReservedCapacityMigration={{ .Values.settings.awsFeatureGates.reservedCapacityMigration | default false }},RebootForDrift={{ .Values.settings.awsFeatureGates.rebootForDrift | default false }}"
           {{- with .Values.settings.batchMaxDuration }}
@@ -196,13 +196,6 @@ spec:
           karpenter.dra for how enableDRA and the DRA driver gates resolve it. */}}
             - name: IGNORE_DRA_REQUESTS
               value: "{{ $dra.ignoreDRARequests }}"
-          {{- if and .Values.settings.legacyNodeRepair .Values.settings.featureGates.terminateFirstRepair }}
-          {{- fail "settings.legacyNodeRepair can't be combined with settings.featureGates.terminateFirstRepair: the legacy node repair controller doesn't support terminate-first repair" }}
-          {{- end }}
-          {{- with .Values.settings.legacyNodeRepair }}
-            - name: LEGACY_NODE_REPAIR
-              value: "{{ tpl (toString .) $ }}"
-          {{- end }}
           {{- with .Values.settings.disableClusterStateObservability }}
             - name: DISABLE_CLUSTER_STATE_OBSERVABILITY
               value: "{{ tpl (toString .) $ }}"

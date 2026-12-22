@@ -91,7 +91,6 @@ jobs:
             - {name: Chaos, source: upstream}
             - {name: Termination, source: upstream}
             - {name: Repair, source: all}
-            - {name: LegacyRepair, source: aws}
             - {name: Reboot, source: upstream}
             - {name: LocalZone, source: aws, region: us-west-2}
         run: |

@@ -76,7 +76,7 @@ func (c *CloudProvider) driftStatus(ctx context.Context, nodeClaim *karpv1.NodeC
 		return cloudprovider.DriftStatus{Action: cloudprovider.NoOp}, nil
 	}
 	if !options.FromContext(ctx).FeatureGates.RebootForDrift {
-		return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: reason}, nil
+		return cloudprovider.DriftStatus{Action: cloudprovider.ReplaceNode, Reason: reason}, nil
 	}
 	task, err := c.latestRootVolumeReplacementTask(ctx, nodeClaim)
 	if err != nil {
@@ -90,7 +90,7 @@ func (c *CloudProvider) driftStatus(ctx context.Context, nodeClaim *karpv1.NodeC
 			serrors.Wrap(fmt.Errorf("root volume replacement task is running"), "task-id", task.ID))
 	}
 	if reason != AMIDrift || nodeClass.AMIDriftPolicy() != v1.AMIDriftPolicyReplaceRootVolume {
-		return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: reason}, nil
+		return cloudprovider.DriftStatus{Action: cloudprovider.ReplaceNode, Reason: reason}, nil
 	}
 	return c.amiDriftStatus(ctx, nodeClaim, nodeClass, task)
 }
@@ -119,9 +119,9 @@ func (c *CloudProvider) amiDriftStatus(ctx context.Context, nodeClaim *karpv1.No
 	}
 	if reason != "" {
 		c.recorder.Publish(cloudproviderevents.NodeClaimInPlaceUpgradeUnsupported(nodeClaim, reason))
-		return cloudprovider.DriftStatus{Action: cloudprovider.Replace, Reason: AMIDrift}, nil
+		return cloudprovider.DriftStatus{Action: cloudprovider.ReplaceNode, Reason: AMIDrift}, nil
 	}
-	return cloudprovider.DriftStatus{Action: cloudprovider.Reboot, Reason: AMIDrift}, nil
+	return cloudprovider.DriftStatus{Action: cloudprovider.RebootNode, Reason: AMIDrift}, nil
 }
 
 // unsupportedInPlaceUpgradeReason returns the AMI-level or node-level check that keeps the NodeClaim from moving to the

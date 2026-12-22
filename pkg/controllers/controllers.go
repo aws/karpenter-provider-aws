@@ -128,8 +128,7 @@ func NewControllers(
 	if !options.FromContext(ctx).IsolatedVPC {
 		controllers = append(controllers, nodeclassgarbagecollection.NewController(kubeClient, cloudProvider, instanceProfileProvider, cfg.Region))
 	}
-	// The legacy node repair controller has no EC2StatusReady policy, so status check failures stay on interruption.
-	if coreoptions.FromContext(ctx).FeatureGates.NodeRepair && !coreoptions.FromContext(ctx).LegacyNodeRepair {
+	if coreoptions.FromContext(ctx).FeatureGates.NodeRepair {
 		controllers = append(controllers, instancestatuscontroller.NewController(kubeClient, clk, cloudProvider, instanceStatusProvider))
 	}
 	if crmigration.Enabled(ctx) {

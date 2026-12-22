@@ -47,7 +47,6 @@ func main() {
 		op.PlacementGroupProvider,
 		op.RootVolumeProvider,
 		op.InstanceTypeStore,
-		awscloudprovider.WithLegacyRepairPolicies(karpoptions.FromContext(ctx).LegacyNodeRepair),
 		awscloudprovider.WithRebootForRepair(options.FromContext(ctx).FeatureGates.RebootForRepair),
 	)
 	overlayUndecoratedCloudProvider := metrics.Decorate(kwokAWSCloudProvider)

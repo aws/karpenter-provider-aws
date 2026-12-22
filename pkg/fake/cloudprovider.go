@@ -67,7 +67,7 @@ func (c *CloudProvider) GetInstanceTypes(_ context.Context, _ *karpv1.NodePool) 
 }
 
 func (c *CloudProvider) GetDriftStatus(_ context.Context, nodeClaim *karpv1.NodeClaim) (corecloudprovider.DriftStatus, error) {
-	return corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: "drifted"}, nil
+	return corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: "drifted"}, nil
 }
 
 func (c *CloudProvider) Get(context.Context, string) (*karpv1.NodeClaim, error) {
@@ -82,7 +82,7 @@ func (c *CloudProvider) Delete(context.Context, *karpv1.NodeClaim) error {
 	return nil
 }
 
-func (c *CloudProvider) Reboot(context.Context, *karpv1.NodeClaim, string) error {
+func (c *CloudProvider) Reboot(context.Context, *karpv1.NodeClaim, string, karpv1.DisruptionReason) error {
 	return nil
 }
 

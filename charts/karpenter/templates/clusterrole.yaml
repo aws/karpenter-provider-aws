@@ -36,7 +36,7 @@ rules:
   - apiGroups: ["karpenter.k8s.aws"]
     resources: ["ec2nodeclasses", "ec2nodeclasses/status"]
     verbs: ["patch", "update"]
-  {{- if and .Values.settings.featureGates.nodeRepair (not .Values.settings.legacyNodeRepair) }}
+  {{- if .Values.settings.featureGates.nodeRepair }}
   - apiGroups: [""]
     resources: ["nodes/status"]
     verbs: ["patch"]

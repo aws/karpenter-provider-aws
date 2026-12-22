@@ -48,7 +48,6 @@ func main() {
 		op.RootVolumeProvider,
 		op.InstanceTypeStore,
 		op.CABundle,
-		cloudprovider.WithLegacyRepairPolicies(karpoptions.FromContext(ctx).LegacyNodeRepair),
 		cloudprovider.WithRebootForRepair(options.FromContext(ctx).FeatureGates.RebootForRepair),
 	)
 	overlayUndecoratedCloudProvider := metrics.Decorate(awsCloudProvider)

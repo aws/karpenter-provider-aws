@@ -691,31 +691,6 @@ var _ = Describe("InterruptionHandling", func() {
 			ExpectExists(ctx, env.Client, impairedNodeClaim)
 			ExpectNotFound(ctx, env.Client, nodeClaim)
 		})
-		It("should still terminate the NodeClaim for status check failures with legacy node repair", func() {
-			ctx = coreoptions.ToContext(ctx, coretest.Options(coretest.OptionsFields{FeatureGates: coretest.FeatureGates{NodeRepair: lo.ToPtr(true)}, LegacyNodeRepair: lo.ToPtr(true)}))
-			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{InterruptionQueue: lo.ToPtr("")}))
-			awsEnv.EC2API.DescribeInstanceStatusOutput.Set(&ec2.DescribeInstanceStatusOutput{
-				InstanceStatuses: []ec2types.InstanceStatus{
-					{
-						InstanceId: lo.ToPtr(lo.Must(utils.ParseInstanceID(nodeClaim.Status.ProviderID))),
-						InstanceStatus: &ec2types.InstanceStatusSummary{
-							Status: ec2types.SummaryStatusImpaired,
-							Details: []ec2types.InstanceStatusDetails{
-								{
-									Status:        ec2types.StatusTypeFailed,
-									Name:          ec2types.StatusNameReachability,
-									ImpairedSince: lo.ToPtr(awsEnv.Clock.Now()),
-								},
-							},
-						},
-					},
-				},
-			})
-			awsEnv.Clock.Step(time.Hour)
-			ExpectApplied(ctx, env.Client, nodeClaim, node)
-			ExpectSingletonReconciled(ctx, instanceStatusController)
-			ExpectNotFound(ctx, env.Client, nodeClaim)
-		})
 		It("should delete the NodeClaim when an instance has a scheduled maintenance event", func() {
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{InterruptionQueue: lo.ToPtr("")}))
 			awsEnv.EC2API.DescribeInstanceStatusOutput.Set(&ec2.DescribeInstanceStatusOutput{

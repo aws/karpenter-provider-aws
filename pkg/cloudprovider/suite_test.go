@@ -402,32 +402,16 @@ var _ = Describe("CloudProvider", func() {
 				awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.InstanceTypeStore,
 				lo.ToPtr("test-ca-bundle"), opts...)
 		}
-		It("should return the 1.14 repair policies with WithLegacyRepairPolicies", func() {
-			replace := func(conditionType corev1.NodeConditionType, status corev1.ConditionStatus, toleration time.Duration) corecloudprovider.RepairPolicy {
-				return corecloudprovider.RepairPolicy{ConditionType: conditionType, ConditionStatus: status, TolerationDuration: toleration, Action: corecloudprovider.Replace}
-			}
-			Expect(newCloudProvider(cloudprovider.WithLegacyRepairPolicies(true)).RepairPolicies()).To(Equal([]corecloudprovider.RepairPolicy{
-				replace(corev1.NodeReady, corev1.ConditionFalse, 30*time.Minute),
-				replace(corev1.NodeReady, corev1.ConditionUnknown, 30*time.Minute),
-				replace("AcceleratedHardwareReady", corev1.ConditionFalse, 10*time.Minute),
-				replace("StorageReady", corev1.ConditionFalse, 30*time.Minute),
-				replace("NetworkingReady", corev1.ConditionFalse, 30*time.Minute),
-				replace("KernelReady", corev1.ConditionFalse, 30*time.Minute),
-				replace("ContainerRuntimeReady", corev1.ConditionFalse, 30*time.Minute),
-			}))
-		})
-		It("should return the default repair policies without WithLegacyRepairPolicies", func() {
-			Expect(newCloudProvider(cloudprovider.WithLegacyRepairPolicies(false)).RepairPolicies()).To(Equal(cloudProvider.RepairPolicies()))
+		It("should return the default repair policies", func() {
 			Expect(newCloudProvider().RepairPolicies()).To(Equal(cloudProvider.RepairPolicies()))
-			Expect(newCloudProvider(cloudprovider.WithRebootForRepair(true)).RepairPolicies()).To(ContainElement(HaveField("Action", corecloudprovider.Reboot)))
+			Expect(newCloudProvider(cloudprovider.WithRebootForRepair(true)).RepairPolicies()).To(ContainElement(HaveField("Action", corecloudprovider.RebootNode)))
 		})
 	})
 	// Core validates RepairPolicies at startup, so this repeats main.go's wiring to catch a stricter contract before e2e
 	Context("Startup", func() {
 		DescribeTable("should build the core controllers from the AWS repair policies",
-			func(legacyNodeRepair, rebootForRepair bool) {
+			func(rebootForRepair bool) {
 				startupCtx := coreoptions.ToContext(ctx, coretest.Options(coretest.OptionsFields{
-					LegacyNodeRepair: lo.ToPtr(legacyNodeRepair),
 					// The e2e install's gates, minus prediction: building the VPA controller mutates the global scheme and races envtest
 					FeatureGates: coretest.FeatureGates{NodeRepair: lo.ToPtr(true), NodeOverlay: lo.ToPtr(true), StaticCapacity: lo.ToPtr(true),
 						CapacityBuffer: lo.ToPtr(true)},
@@ -436,13 +420,13 @@ var _ = Describe("CloudProvider", func() {
 				}))
 				awsCloudProvider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, recorder, env.Client, awsEnv.AMIProvider,
 					awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.InstanceTypeStore,
-					testCABundle, cloudprovider.WithLegacyRepairPolicies(legacyNodeRepair), cloudprovider.WithRebootForRepair(rebootForRepair))
+					testCABundle, cloudprovider.WithRebootForRepair(rebootForRepair))
 				overlayUndecoratedCloudProvider := metrics.Decorate(awsCloudProvider)
 				startupCloudProvider := overlay.Decorate(overlayUndecoratedCloudProvider, env.Client, awsEnv.InstanceTypeStore)
 
 				matcher, err := health.NewRepairPolicyMatcher(startupCtx, startupCloudProvider)
 				Expect(err).ToNot(HaveOccurred())
-				Expect(matcher == nil).To(Equal(legacyNodeRepair))
+				Expect(matcher).ToNot(BeNil())
 
 				// Only used for event recorders, never started
 				mgr, err := manager.New(env.Config, manager.Options{Scheme: env.Client.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}})
@@ -452,10 +436,8 @@ var _ = Describe("CloudProvider", func() {
 					overlayUndecoratedCloudProvider, startupCluster, awsEnv.InstanceTypeStore, prediction.NewStore(env.Client),
 					corecontrollers.WithRegistrationHook(registrationhooks.NewPlacementGroupRegistrationHook(awsEnv.InstanceProvider)))).ToNot(BeEmpty())
 			},
-			Entry("node repair", false, false),
-			Entry("node repair with RebootForRepair", false, true),
-			Entry("legacy node repair", true, false),
-			Entry("legacy node repair with RebootForRepair", true, true),
+			Entry("node repair", false),
+			Entry("node repair with RebootForRepair", true),
 		)
 	})
 	Context("RepairPolicies", func() {
@@ -501,20 +483,20 @@ var _ = Describe("CloudProvider", func() {
 				Expect(result.Fallback).To(Equal(fallback))
 			},
 			Entry("reboot-clearable XID within toleration", "NvidiaXID48Error", 9*time.Minute, corecloudprovider.DisruptionAction(""), time.Duration(0), false),
-			Entry("reboot-clearable XID", "NvidiaXID48Error", 10*time.Minute, corecloudprovider.Reboot, 5*time.Minute, false),
-			Entry("reboot-clearable XID past the fallback toleration", "NvidiaXID158Error", 31*time.Minute, corecloudprovider.Reboot, 5*time.Minute, false),
-			Entry("reboot-clearable XID119", "NvidiaXID119Error", 10*time.Minute, corecloudprovider.Reboot, 5*time.Minute, false),
-			Entry("reboot-clearable XID120", "NvidiaXID120Error", 10*time.Minute, corecloudprovider.Reboot, 5*time.Minute, false),
-			Entry("unresponsive driver", "NvidiaDriverUnresponsive", 10*time.Minute, corecloudprovider.Reboot, 5*time.Minute, false),
-			Entry("Fabric Manager not started", "FabricManagerNotStarted", 10*time.Minute, corecloudprovider.Reboot, 5*time.Minute, false),
-			Entry("fatal XID", "NvidiaXID79Error", 10*time.Minute, corecloudprovider.Replace, 5*time.Minute, false),
-			Entry("fatal XID142", "NvidiaXID142Error", 10*time.Minute, corecloudprovider.Replace, 5*time.Minute, false),
-			Entry("fatal XID151", "NvidiaXID151Error", 10*time.Minute, corecloudprovider.Replace, 5*time.Minute, false),
-			Entry("well-known XID without a family", "NvidiaXID13Error", 10*time.Minute, corecloudprovider.Replace, 10*time.Minute, true),
+			Entry("reboot-clearable XID", "NvidiaXID48Error", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
+			Entry("reboot-clearable XID past the fallback toleration", "NvidiaXID158Error", 31*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
+			Entry("reboot-clearable XID119", "NvidiaXID119Error", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
+			Entry("reboot-clearable XID120", "NvidiaXID120Error", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
+			Entry("unresponsive driver", "NvidiaDriverUnresponsive", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
+			Entry("Fabric Manager not started", "FabricManagerNotStarted", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
+			Entry("fatal XID", "NvidiaXID79Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
+			Entry("fatal XID142", "NvidiaXID142Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
+			Entry("fatal XID151", "NvidiaXID151Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
+			Entry("well-known XID without a family", "NvidiaXID13Error", 10*time.Minute, corecloudprovider.ReplaceNode, 10*time.Minute, true),
 			Entry("non-XID GPU fault within toleration", "NvidiaDoubleBitError", 9*time.Minute, corecloudprovider.DisruptionAction(""), time.Duration(0), false),
-			Entry("non-XID GPU fault", "NvidiaDoubleBitError", 10*time.Minute, corecloudprovider.Replace, 10*time.Minute, true),
+			Entry("non-XID GPU fault", "NvidiaDoubleBitError", 10*time.Minute, corecloudprovider.ReplaceNode, 10*time.Minute, true),
 			Entry("DCGM fault", "DCGMDiagnosticFailure", 24*365*time.Hour, corecloudprovider.DisruptionAction(""), time.Duration(0), false),
-			Entry("DCGM fault naming a fatal XID", "DCGMXID79Error", 10*time.Minute, corecloudprovider.Replace, 5*time.Minute, false),
+			Entry("DCGM fault naming a fatal XID", "DCGMXID79Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
 		)
 		DescribeTable("should resolve AcceleratedHardwareReady=Unknown by reason",
 			func(reason string, action corecloudprovider.DisruptionAction, fallback bool) {
@@ -523,31 +505,31 @@ var _ = Describe("CloudProvider", func() {
 				Expect(result.Action).To(Equal(action))
 				Expect(result.Fallback).To(Equal(fallback))
 			},
-			Entry("reboot-clearable XID", "NvidiaXID48Error", corecloudprovider.Reboot, false),
-			Entry("unresponsive driver", "NvidiaDriverUnresponsive", corecloudprovider.Reboot, false),
-			Entry("Fabric Manager not started", "FabricManagerNotStarted", corecloudprovider.Reboot, false),
-			Entry("fatal XID", "NvidiaXID79Error", corecloudprovider.Replace, false),
-			Entry("non-XID GPU fault", "NvidiaDoubleBitError", corecloudprovider.Replace, true),
+			Entry("reboot-clearable XID", "NvidiaXID48Error", corecloudprovider.RebootNode, false),
+			Entry("unresponsive driver", "NvidiaDriverUnresponsive", corecloudprovider.RebootNode, false),
+			Entry("Fabric Manager not started", "FabricManagerNotStarted", corecloudprovider.RebootNode, false),
+			Entry("fatal XID", "NvidiaXID79Error", corecloudprovider.ReplaceNode, false),
+			Entry("non-XID GPU fault", "NvidiaDoubleBitError", corecloudprovider.ReplaceNode, true),
 			Entry("DCGM fault", "DCGMDiagnosticFailure", corecloudprovider.DisruptionAction(""), false),
 		)
 		It("should replace reboot-clearable XIDs on the same timing without RebootForRepair", func() {
 			matcher = newMatcher(false)
 			Expect(evaluate("AcceleratedHardwareReady", corev1.ConditionFalse, "NvidiaXID48Error", 9*time.Minute).Action).To(BeEmpty())
 			result := evaluate("AcceleratedHardwareReady", corev1.ConditionFalse, "NvidiaXID48Error", 10*time.Minute)
-			Expect(result.Action).To(Equal(corecloudprovider.Replace))
+			Expect(result.Action).To(Equal(corecloudprovider.ReplaceNode))
 			Expect(lo.FromPtr(result.TerminationGracePeriod)).To(Equal(5 * time.Minute))
 			Expect(result.Fallback).To(BeFalse())
 		})
 		It("should not select reboot for any policy without RebootForRepair", func() {
 			for _, policy := range cloudProvider.RepairPolicies() {
-				Expect(policy.Action).To(Equal(corecloudprovider.Replace), "%s=%s %s", policy.ConditionType, policy.ConditionStatus, policy.ReasonRegex)
+				Expect(policy.Action).To(Equal(corecloudprovider.ReplaceNode), "%s=%s %s", policy.ConditionType, policy.ConditionStatus, policy.ReasonRegex)
 			}
 		})
 		DescribeTable("should replace other supported conditions after 30m",
 			func(conditionType corev1.NodeConditionType, status corev1.ConditionStatus) {
 				Expect(evaluate(conditionType, status, "AnyReason", 29*time.Minute).Action).To(BeEmpty())
 				result := evaluate(conditionType, status, "AnyReason", 30*time.Minute)
-				Expect(result.Action).To(Equal(corecloudprovider.Replace))
+				Expect(result.Action).To(Equal(corecloudprovider.ReplaceNode))
 				Expect(lo.FromPtr(result.TerminationGracePeriod)).To(Equal(10 * time.Minute))
 				Expect(result.Fallback).To(BeFalse())
 			},
@@ -566,7 +548,7 @@ var _ = Describe("CloudProvider", func() {
 			func(reason string) {
 				Expect(evaluate(instancestatus.ConditionTypeEC2StatusReady, corev1.ConditionFalse, reason, 2*time.Minute-time.Second).Action).To(BeEmpty())
 				result := evaluate(instancestatus.ConditionTypeEC2StatusReady, corev1.ConditionFalse, reason, 2*time.Minute)
-				Expect(result.Action).To(Equal(corecloudprovider.Replace))
+				Expect(result.Action).To(Equal(corecloudprovider.ReplaceNode))
 				Expect(lo.FromPtr(result.TerminationGracePeriod)).To(Equal(5 * time.Minute))
 				Expect(result.Fallback).To(BeFalse())
 			},
@@ -586,7 +568,7 @@ var _ = Describe("CloudProvider", func() {
 			id := aws.ToString(instance.InstanceId)
 			awsEnv.EC2API.Instances.Store(id, instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(id)
-			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Len()).To(Equal(1))
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Pop().InstanceIds).To(ConsistOf(id))
 		})
@@ -595,7 +577,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(aws.ToString(instance.InstanceId))
 			awsEnv.EC2API.RebootInstancesBehavior.Error.Set(fmt.Errorf("throttled"))
-			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))
 			Expect(err).To(HaveOccurred())
 			Expect(corecloudprovider.IsNodeRebootFailedError(err)).To(BeFalse())
 		})
@@ -604,11 +586,11 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(aws.ToString(instance.InstanceId))
 			awsEnv.EC2API.RebootInstancesBehavior.Error.Set(&smithy.GenericAPIError{Code: "UnauthorizedOperation"})
-			Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+			Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim)))).To(BeTrue())
 		})
 		It("should return NodeClaimNotFound without rebooting when the instance is gone", func() {
 			nodeClaim.Status.ProviderID = fake.ProviderID(fake.InstanceID())
-			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))
 			Expect(corecloudprovider.IsNodeClaimNotFoundError(err)).To(BeTrue())
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Len()).To(Equal(0))
 		})
@@ -617,12 +599,12 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(aws.ToString(instance.InstanceId))
 			awsEnv.EC2API.RebootInstancesBehavior.Error.Set(&smithy.GenericAPIError{Code: "InvalidInstanceID.NotFound"})
-			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))
 			Expect(corecloudprovider.IsNodeClaimNotFoundError(err)).To(BeTrue())
 		})
 		It("should return an error for an unparseable provider id", func() {
 			nodeClaim.Status.ProviderID = "not-a-valid-provider-id"
-			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).ToNot(Succeed())
+			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).ToNot(Succeed())
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Len()).To(Equal(0))
 		})
 	})
@@ -1388,7 +1370,7 @@ var _ = Describe("CloudProvider", func() {
 			nodeClaim.Status.ImageID = fake.ImageID()
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.AMIDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.AMIDrift}))
 		})
 		It("should return drifted if there are multiple drift reasons", func() {
 			// Instance is a reference to what we return in the GetInstances call
@@ -1405,7 +1387,7 @@ var _ = Describe("CloudProvider", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.NodeClassDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.NodeClassDrift}))
 		})
 		It("should return drifted if the subnet is not valid", func() {
 			instance.SubnetId = aws.String(fake.SubnetID())
@@ -1414,7 +1396,7 @@ var _ = Describe("CloudProvider", func() {
 			})
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.SubnetDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.SubnetDrift}))
 		})
 		It("should return an error if subnets are empty", func() {
 			awsEnv.SubnetCache.Flush()
@@ -1444,7 +1426,7 @@ var _ = Describe("CloudProvider", func() {
 			})
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.SecurityGroupDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.SecurityGroupDrift}))
 		})
 		It("should return drifted if there are more instance security groups present than in the discovered values", func() {
 			// Instance is a reference to what we return in the GetInstances call
@@ -1454,7 +1436,7 @@ var _ = Describe("CloudProvider", func() {
 			})
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.SecurityGroupDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.SecurityGroupDrift}))
 		})
 		It("should return drifted if more security groups are present than instance security groups then discovered from nodeclass", func() {
 			nodeClass.Status.SecurityGroups = []v1.SecurityGroup{
@@ -1470,7 +1452,7 @@ var _ = Describe("CloudProvider", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.SecurityGroupDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.SecurityGroupDrift}))
 		})
 		It("should dynamically drift nodeclaims for capacity reservations", func() {
 			nodeClass.Status.CapacityReservations = []v1.CapacityReservation{
@@ -1502,7 +1484,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.InstanceCache.Flush()
 			isDrifted, err = cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.CapacityReservationDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.CapacityReservationDrift}))
 		})
 		It("should not drift when capacity reservation falls back to on-demand", func() {
 			// Reflect capacity reservation and in the instance
@@ -1581,7 +1563,7 @@ var _ = Describe("CloudProvider", func() {
 			nodeClaim.Status.ImageID = amdAMIID
 			isDrifted, err = cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.AMIDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.AMIDrift}))
 		})
 		It("should error if the NodeClaim doesn't have ImageID", func() {
 			nodeClaim.Status.ImageID = ""
@@ -1616,7 +1598,7 @@ var _ = Describe("CloudProvider", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 			isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.AMIDrift}))
+			Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.AMIDrift}))
 		})
 		Context("Static Drift Detection", func() {
 			BeforeEach(func() {
@@ -1710,7 +1692,7 @@ var _ = Describe("CloudProvider", func() {
 					ExpectApplied(ctx, env.Client, nodeClass)
 					isDrifted, err = cloudProvider.GetDriftStatus(ctx, nodeClaim)
 					Expect(err).NotTo(HaveOccurred())
-					Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.NodeClassDrift}))
+					Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.NodeClassDrift}))
 				},
 				Entry("UserData", v1.EC2NodeClass{Spec: v1.EC2NodeClassSpec{UserData: lo.ToPtr("userdata-test-2")}}),
 				Entry("Tags", v1.EC2NodeClass{Spec: v1.EC2NodeClassSpec{Tags: map[string]string{"keyTag-test-3": "valueTag-test-3"}}}),
@@ -1739,7 +1721,7 @@ var _ = Describe("CloudProvider", func() {
 				ExpectApplied(ctx, env.Client, nodeClass)
 				isDrifted, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.NodeClassDrift}))
+				Expect(isDrifted).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.NodeClassDrift}))
 			})
 			DescribeTable("should not return drifted if dynamic fields are updated",
 				func(changes v1.EC2NodeClass) {
@@ -1852,8 +1834,8 @@ var _ = Describe("CloudProvider", func() {
 			var eventRecorder *coretest.EventRecorder
 			var provider *cloudprovider.CloudProvider
 			var node *corev1.Node
-			reboot := corecloudprovider.DriftStatus{Action: corecloudprovider.Reboot, Reason: cloudprovider.AMIDrift}
-			replace := corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.AMIDrift}
+			reboot := corecloudprovider.DriftStatus{Action: corecloudprovider.RebootNode, Reason: cloudprovider.AMIDrift}
+			replace := corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.AMIDrift}
 			expectUnsupportedReason := func(reason string) {
 				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).ToNot(HaveOccurred())
@@ -1924,13 +1906,13 @@ var _ = Describe("CloudProvider", func() {
 				setInstance(ec2types.Instance{SubnetId: aws.String(fake.SubnetID())})
 				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).ToNot(HaveOccurred())
-				Expect(driftStatus).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.SubnetDrift}))
+				Expect(driftStatus).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.SubnetDrift}))
 			})
 			It("should replace a NodeClaim when its EC2NodeClass is statically drifted", func() {
 				nodeClaim.Annotations[v1.AnnotationEC2NodeClassHash] = "other-hash"
 				driftStatus, err := provider.GetDriftStatus(ctx, nodeClaim)
 				Expect(err).ToNot(HaveOccurred())
-				Expect(driftStatus).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.Replace, Reason: cloudprovider.NodeClassDrift}))
+				Expect(driftStatus).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.NodeClassDrift}))
 			})
 			It("should replace a NodeClaim when the AMI can't be used in place", func() {
 				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(false), Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable, LastTransitionTime: metav1.NewTime(fakeClock.Now())})
@@ -2080,7 +2062,7 @@ var _ = Describe("CloudProvider", func() {
 				nodeClaim.Status.ImageID = fake.ImageID()
 			})
 			It("should replace the root volume with the EC2NodeClass AMI for the instance type", func() {
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				input := awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.CalledWithInput.Pop()
 				Expect(lo.FromPtr(input.InstanceId)).To(Equal(lo.FromPtr(instance.InstanceId)))
 				Expect(lo.FromPtr(input.ImageId)).To(Equal(amdAMIID))
@@ -2089,7 +2071,7 @@ var _ = Describe("CloudProvider", func() {
 			It("should tag the root volume replacement task like the instances Karpenter launches", func() {
 				nodeClass.Spec.Tags = map[string]string{"team": "compute"}
 				ExpectApplied(ctx, env.Client, nodeClass)
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				input := awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.CalledWithInput.Pop()
 				Expect(input.TagSpecifications).To(HaveLen(1))
 				Expect(input.TagSpecifications[0].ResourceType).To(Equal(ec2types.ResourceTypeReplaceRootVolumeTask))
@@ -2103,54 +2085,54 @@ var _ = Describe("CloudProvider", func() {
 			})
 			It("should reboot without replacing the root volume when the NodeClaim already runs the AMI", func() {
 				nodeClaim.Status.ImageID = amdAMIID
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(1))
 			})
 			It("should fail the reboot without replacing the root volume when the drift can no longer be resolved in place", func() {
 				setInPlaceUpgrade(&v1.InPlaceUpgrade{Supported: lo.ToPtr(false), Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable, LastTransitionTime: metav1.NewTime(fakeClock.Now())})
-				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim)))).To(BeTrue())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(0))
 			})
 			It("should fail the reboot without replacing the root volume when no EC2NodeClass AMI is compatible with the instance type", func() {
 				nodeClass.Status.AMIs = lo.Filter(nodeClass.Status.AMIs, func(ami v1.AMI, _ int) bool { return ami.ID == armAMIID })
 				ExpectApplied(ctx, env.Client, nodeClass)
-				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim)))).To(BeTrue())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(0))
 			})
 			It("should retry the reboot when the drift re-check fails", func() {
 				setInPlaceUpgrade(nil)
-				err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+				err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))
 				Expect(err).To(HaveOccurred())
 				Expect(corecloudprovider.IsNodeRebootFailedError(err)).To(BeFalse())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 			})
 			It("should wait for the running root volume replacement without starting another", func() {
 				storeTask(fake.ImageID(), ec2types.ReplaceRootVolumeTaskStateInProgress)
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(0))
 			})
 			It("should join the running root volume replacement when the reboot is retried", func() {
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				nodeClaim.StatusConditions().SetTrueWithReason(karpv1.ConditionTypeRebooting, karpv1.RebootReasonRequested, "")
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(1))
 			})
 			It("should fail the reboot when the EC2NodeClass is gone", func() {
 				ExpectDeleted(ctx, env.Client, nodeClass)
-				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim)))).To(BeTrue())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 			})
 			It("should fail the reboot when EC2 rejects the root volume replacement", func() {
 				awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Error.Set(&smithy.GenericAPIError{Code: "InvalidParameterValue"})
-				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+				Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim)))).To(BeTrue())
 			})
 			It("should reboot without replacing the root volume for a repair reboot", func() {
 				nodeClaim.StatusConditions().SetTrueWithReason(karpv1.ConditionTypeDisruptionReason, string(karpv1.DisruptionReasonUnhealthy), string(karpv1.DisruptionReasonUnhealthy))
-				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+				Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", disruptionReason(nodeClaim))).To(Succeed())
 				Expect(awsEnv.EC2API.CreateReplaceRootVolumeTaskBehavior.Calls()).To(Equal(0))
 				Expect(awsEnv.EC2API.RebootInstancesBehavior.Calls()).To(Equal(1))
 			})
@@ -2658,4 +2640,12 @@ func ExpectLaunchTemplateNetworkInterfaces(ltInput *ec2.CreateLaunchTemplateInpu
 		Expect(actualNetworkInterface.InterfaceType).To(Not(BeNil()))
 		Expect(lo.FromPtr(actualNetworkInterface.InterfaceType)).To(Equal(string(lo.FromPtr(expected).InterfaceType)))
 	}
+}
+
+// disruptionReason is the reason core passes to Reboot: the one that committed the disruption.
+func disruptionReason(nodeClaim *karpv1.NodeClaim) karpv1.DisruptionReason {
+	if cond := nodeClaim.StatusConditions().Get(karpv1.ConditionTypeDisruptionReason); cond.IsTrue() {
+		return karpv1.DisruptionReason(cond.Reason)
+	}
+	return ""
 }
