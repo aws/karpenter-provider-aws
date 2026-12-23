@@ -440,7 +440,7 @@ var _ = Describe("In-place AMI drift", func() {
 				expectInProgress("is in-progress")
 			})
 			It("should replace once a swap's task is stuck after the reboot ended", func() {
-				rebootingSince(clk.Now().Add(-rootvolume.StuckTimeout + time.Minute))
+				rebootingSince(clk.Now().Add(-cloudprovider.RootVolumeTaskStuckTimeout + time.Minute))
 				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")
 				t.CompleteTime = time.Time{}
 				addTask(t)
@@ -746,7 +746,7 @@ var _ = Describe("In-place AMI drift", func() {
 			DescribeTable("should replace a drifted node once its unfinished task is stuck after the reboot ended",
 				func(state ec2types.ReplaceRootVolumeTaskState) {
 					setRebooting(karpv1.RebootReasonSucceeded, metav1.ConditionFalse)
-					rebootingSince(clk.Now().Add(-rootvolume.StuckTimeout + time.Minute))
+					rebootingSince(clk.Now().Add(-cloudprovider.RootVolumeTaskStuckTimeout + time.Minute))
 					t := task(newStandardAMI, state, "token")
 					t.CompleteTime = time.Time{}
 					addTask(t)
@@ -761,7 +761,7 @@ var _ = Describe("In-place AMI drift", func() {
 			)
 			It("should not replace a node whose stuck task left it on the target image", func() {
 				setRebooting(karpv1.RebootReasonSucceeded, metav1.ConditionFalse)
-				rebootingSince(clk.Now().Add(-rootvolume.StuckTimeout))
+				rebootingSince(clk.Now().Add(-cloudprovider.RootVolumeTaskStuckTimeout))
 				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")
 				t.CompleteTime = time.Time{}
 				addTask(t)
@@ -771,7 +771,7 @@ var _ = Describe("In-place AMI drift", func() {
 			})
 			It("should keep waiting on an unfinished task while rebooting, however long ago the reboot started", func() {
 				setRebooting(karpv1.RebootReasonIssued, metav1.ConditionTrue)
-				rebootingSince(clk.Now().Add(-2 * rootvolume.StuckTimeout))
+				rebootingSince(clk.Now().Add(-2 * cloudprovider.RootVolumeTaskStuckTimeout))
 				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")
 				t.CompleteTime = time.Time{}
 				addTask(t)

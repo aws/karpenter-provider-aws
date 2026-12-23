@@ -38,6 +38,7 @@ import (
 
 	"github.com/aws/karpenter-provider-aws/pkg/apis"
 	awscache "github.com/aws/karpenter-provider-aws/pkg/cache"
+	awscloudprovider "github.com/aws/karpenter-provider-aws/pkg/cloudprovider"
 	"github.com/aws/karpenter-provider-aws/pkg/controllers/nodeclaim/rootvolume"
 	"github.com/aws/karpenter-provider-aws/pkg/fake"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
@@ -239,7 +240,7 @@ var _ = Describe("Controller", func() {
 		result := ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
 		// A task that runs long after the reboot ended stays in scope, so its result isn't lost
-		fakeClock.Step(rootvolumeprovider.StuckTimeout - time.Second)
+		fakeClock.Step(awscloudprovider.RootVolumeTaskStuckTimeout - time.Second)
 		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
 		Expect(fakeRecorder.Events).ToNot(Receive())
@@ -264,7 +265,7 @@ var _ = Describe("Controller", func() {
 	})
 	DescribeTable("should stop requeueing every unfinished task state once it is stuck after the reboot ended",
 		func(state ec2types.ReplaceRootVolumeTaskState) {
-			apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now().Add(-rootvolumeprovider.StuckTimeout+time.Minute), drifted)
+			apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now().Add(-awscloudprovider.RootVolumeTaskStuckTimeout+time.Minute), drifted)
 			putTask(targetImageID, token, state)
 			result := ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 			Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
@@ -280,7 +281,7 @@ var _ = Describe("Controller", func() {
 		Entry("an unknown state", ec2types.ReplaceRootVolumeTaskState("paused")),
 	)
 	It("should keep requeueing an unfinished task while rebooting, however long ago the reboot started", func() {
-		apply(conditionTrue, karpv1.RebootReasonIssued, fakeClock.Now().Add(-2*rootvolumeprovider.StuckTimeout))
+		apply(conditionTrue, karpv1.RebootReasonIssued, fakeClock.Now().Add(-2*awscloudprovider.RootVolumeTaskStuckTimeout))
 		putTask(targetImageID, token, ec2types.ReplaceRootVolumeTaskStateInProgress)
 		result := ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))

@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 
 	awscache "github.com/aws/karpenter-provider-aws/pkg/cache"
+	awscloudprovider "github.com/aws/karpenter-provider-aws/pkg/cloudprovider"
 	cloudproviderevents "github.com/aws/karpenter-provider-aws/pkg/cloudprovider/events"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 	"github.com/aws/karpenter-provider-aws/pkg/utils"
@@ -54,7 +55,7 @@ const ImageIDWindow = awscache.RootVolumeTasksTTL
 // Controller sets status.imageID from Karpenter's replace root volume task, since a swap changes the image without a
 // relaunch. It also fails a reboot as soon as its task is failing-detached, about 30 minutes before EC2 fails it,
 // because the instance is unreachable from then on. It stops polling a task that is still unfinished
-// rootvolume.StuckTimeout after the reboot ended.
+// awscloudprovider.RootVolumeTaskStuckTimeout after the reboot ended.
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
@@ -97,7 +98,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *karpv1.NodeClaim)
 	if detachedWhileRebooting(nodeClaim, task) {
 		return reconcile.Result{}, c.failReboot(ctx, nodeClaim, task)
 	}
-	if rootvolume.Stuck(nodeClaim, task, c.clk.Now()) {
+	if awscloudprovider.RootVolumeTaskStuck(nodeClaim, task, c.clk.Now()) {
 		// Drift treats the task as failed, so a still drifted node is replaced instead of held. A later NodeClaim event
 		// reads the task again, in case it finishes after all.
 		c.recorder.Publish(cloudproviderevents.NodeClaimRootVolumeReplacementStuck(nodeClaim, task.ID, string(task.State)))
@@ -178,7 +179,7 @@ func InScope(nc *karpv1.NodeClaim, now time.Time) bool {
 	if !nc.DeletionTimestamp.IsZero() || nc.Status.ProviderID == "" || !nc.StatusConditions().Get(karpv1.ConditionTypeLaunched).IsTrue() {
 		return false
 	}
-	if rootvolume.TaskMatters(nc) {
+	if awscloudprovider.RootVolumeTaskMatters(nc) {
 		return true
 	}
 	rebooting := nc.StatusConditions().Get(karpv1.ConditionTypeRebooting)

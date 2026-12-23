@@ -58,7 +58,7 @@ func taskInProgressError(task *rootvolume.Task) error {
 // lookupRootVolumeTask returns the instance's latest Karpenter task, or nil without a describe when the task can't
 // change drift.
 func (c *CloudProvider) lookupRootVolumeTask(ctx context.Context, nodeClaim *karpv1.NodeClaim) (*rootvolume.Task, error) {
-	if !rootvolume.TaskMatters(nodeClaim) {
+	if !RootVolumeTaskMatters(nodeClaim) {
 		return nil, nil
 	}
 	instanceID, err := utils.ParseInstanceID(nodeClaim.Status.ProviderID)
@@ -77,7 +77,7 @@ func (c *CloudProvider) lookupRootVolumeTask(ctx context.Context, nodeClaim *kar
 // so a node that is still drifted is replaced rather than held forever. A succeeded task's image counts before the
 // nodeclaim.rootvolume controller copies it to status.imageID, so a finished swap isn't seen as AMI drift again.
 func nodeImage(nodeClaim *karpv1.NodeClaim, task *rootvolume.Task, now time.Time) (string, bool, error) {
-	if rootvolume.Stuck(nodeClaim, task, now) {
+	if RootVolumeTaskStuck(nodeClaim, task, now) {
 		return nodeClaim.Status.ImageID, true, nil
 	}
 	if task != nil && !task.Terminal() {
