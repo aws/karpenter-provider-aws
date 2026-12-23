@@ -728,7 +728,7 @@ The EC2NodeClass `InPlaceUpgradeAuthorized` [condition]({{<ref "./concepts/nodec
 While it is `False`, drifted nodes are replaced, and each NodeClaim's `InPlaceUpgradeFallback` event names the same reason. The EC2NodeClass stays `Ready`, so launches aren't affected.
 
 Grant the call named in the message, see [`AllowScopedReplaceRootVolume`]({{<ref "./reference/cloudformation#allowscopedreplacerootvolume" >}}) and the statements after it.
-The dry run's result is kept for 30 minutes, so the condition turns `True` on the next check after that, or right away when the controller restarts.
+The dry run's result is kept for 30 minutes, so the condition turns `True` on the next check after that, or right away when the controller restarts. IAM changes can take a minute or more to apply, so wait before restarting, or the restart can cache another denied dry run.
 A missing `ec2:CreateReplaceRootVolumeTask` or tag-on-create permission doesn't set the condition: each drained node's `RebootFailed` event names `CreateReplaceRootVolumeTaskUnauthorized` or `CreateTagsUnauthorized`, and the node is replaced.
 
 ### Root volume left behind after a failed replacement

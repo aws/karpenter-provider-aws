@@ -350,7 +350,7 @@ Karpenter doesn't dry run this call. A real call that EC2 denies fails that node
 
 #### AllowReplaceRootVolumeResources
 
-The AllowReplaceRootVolumeResources Sid allows CreateReplaceRootVolumeTask on the other resources the request names: the AMI and its snapshot that the replacement volume is restored from, and the volumes involved. The volumes don't exist before the call, so they can't carry a tag condition. The image resource allows any AMI, like AllowScopedEC2InstanceAccessActions does for `RunInstances`; you can narrow it with an `ec2:Owner` condition.
+The AllowReplaceRootVolumeResources Sid allows CreateReplaceRootVolumeTask on the other resources the request names: the AMI the replacement volume is restored from, and the volumes involved. The replacement volume doesn't exist before the call, so it can't carry a tag condition. The image resource allows any AMI, like AllowScopedEC2InstanceAccessActions does for `RunInstances`; you can narrow it with an `ec2:Owner` condition.
 
 ```json
 {
@@ -358,7 +358,6 @@ The AllowReplaceRootVolumeResources Sid allows CreateReplaceRootVolumeTask on th
   "Effect": "Allow",
   "Resource": [
     "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*",
-    "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*",
     "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
   ],
   "Action": "ec2:CreateReplaceRootVolumeTask"

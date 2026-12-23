@@ -248,14 +248,14 @@ The AMI checks run again every time Karpenter refreshes the EC2NodeClass AMIs, s
 4. The node has 20 minutes from the start of the replacement to boot again and become `Ready`.
 
 The node counts against the `Drifted` [disruption budget]({{< relref "../concepts/disruption/#nodepool-disruption-budgets" >}}) from the drain until it is initialized again.
-While EC2 reports the task as unfinished, the NodeClaim keeps its `Drifted` condition and no other disruption is started for it.
+While EC2 reports the task as unfinished, the NodeClaim keeps its `Drifted` condition and drift doesn't disrupt it again.
 
 | Outcome | What Karpenter does |
 |---------|---------------------|
 | The task succeeds and the node becomes `Ready`. | Updates the NodeClaim's `status.imageID` to the new AMI. EC2 deletes the replaced root volume. |
 | A check fails after the drain, or EC2 rejects the request. | Fails the reboot and replaces the drained node. It never falls back to a plain reboot. The NodeClaim's `RebootFailed` event names the cause after `replacing root volume`, as listed below. |
 | The replacement can't start within 5 minutes of the drain, for example because EC2 keeps throttling it. | Fails the reboot and replaces the drained node. |
-| The node doesn't become `Ready` within 20 minutes. | Deletes the NodeClaim, so the node is replaced. Nodes that use [`instanceStorePolicy: RAID0`]({{< relref "../concepts/nodeclasses/#specinstancestorepolicy" >}}) on older AL2023 AMIs can hit this; see [Node doesn't become Ready after its root volume is replaced]({{<ref "../troubleshooting#node-doesnt-become-ready-after-its-root-volume-is-replaced" >}}). |
+| The node doesn't become `Ready` within 20 minutes. | Deletes the NodeClaim, so the node is replaced. A task EC2 leaves `pending`, for example when the controller role can't use the AMI's KMS key, ends the same way. Nodes that use [`instanceStorePolicy: RAID0`]({{< relref "../concepts/nodeclasses/#specinstancestorepolicy" >}}) on older AL2023 AMIs can hit this; see [Node doesn't become Ready after its root volume is replaced]({{<ref "../troubleshooting#node-doesnt-become-ready-after-its-root-volume-is-replaced" >}}). |
 | The task fails and the instance boots its original root volume. | Replaces the node through drift (`PreviousAttemptFailed`). |
 | The task fails after EC2 detached the root volume (`failing-detached`). | The instance is unreachable until EC2 fails the task, about 30 minutes later. Karpenter replaces the node as soon as EC2 reports `failing-detached` and records a `RootVolumeReplacementDetached` event. EC2 reattaches the original root volume with `DeleteOnTermination` set to `false`, so it is left behind; see [Root volume left behind after a failed replacement]({{<ref "../troubleshooting#root-volume-left-behind-after-a-failed-replacement" >}}). |
 | The task is still unfinished 2 hours after the reboot ended. | Records a `RootVolumeReplacementStuck` event and treats the task as failed, so a node that is still drifted is replaced. Its original root volume may be left behind. |
@@ -281,6 +281,10 @@ Karpenter tags each replace root volume task, and the new root volume, like the 
 | `ec2:CreateTags` for `CreateReplaceRootVolumeTask` | Tag the task and the new root volume on create. | As above, with `CreateTagsUnauthorized`. |
 | `ec2:DescribeReplaceRootVolumeTasks` | Follow each replacement to its outcome. | `InPlaceUpgradeAuthorized` is `False` and drifted nodes are replaced. When a real call is denied, drifted nodes Karpenter is tracking are replaced too, including a node whose root volume is being replaced, and Karpenter calls it again after 5 minutes. |
 | `ec2:DescribeSnapshots` | Find AMIs whose root snapshot the account can't read, before draining any node. | AMIs report `Unknown` with the message `not authorized to call ec2:DescribeSnapshots`, then `ChecksIncomplete` after 15 minutes, so drifted nodes are replaced. |
+
+AMIs whose root snapshot is encrypted with a customer managed KMS key also need the controller role to be allowed to use that key, as launching from them does; see the key policy in [Node terminates before ready on failed encrypted EBS volume]({{<ref "../troubleshooting#node-terminates-before-ready-on-failed-encrypted-ebs-volume" >}}).
+Without it, EC2 accepts the task but leaves it `pending`: the instance doesn't reboot, neither `InPlaceUpgradeAuthorized` nor the AMI checks report it, and the drained node is replaced when it isn't `Ready` 20 minutes after the replacement started.
+AMIs encrypted with the AWS managed key `aws/ebs` need nothing more.
 
 Karpenter reports whether it may replace root volumes in the EC2NodeClass `InPlaceUpgradeAuthorized` [status condition]({{< relref "../concepts/nodeclasses/#statusconditions" >}}), from a `DryRun` call to `DescribeReplaceRootVolumeTasks`.
 The condition isn't part of `Ready`, so a missing permission never blocks launches.

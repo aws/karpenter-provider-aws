@@ -99,7 +99,6 @@ cat << EOF > controller-policy.json
             "Effect": "Allow",
             "Resource": [
                 "arn:${AWS_PARTITION}:ec2:*::image/*",
-                "arn:${AWS_PARTITION}:ec2:*::snapshot/*",
                 "arn:${AWS_PARTITION}:ec2:*:${AWS_ACCOUNT_ID}:volume/*"
             ],
             "Sid": "EC2RootVolumeReplacementResources"
