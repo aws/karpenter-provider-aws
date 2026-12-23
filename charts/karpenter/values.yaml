@@ -278,6 +278,9 @@ settings:
     # Setting this to true will enable Karpenter to manage pod-deletion-cost annotations on ReplicaSet pods on its nodes,
     # so that ReplicaSet scale-down prefers to remove pods from nodes Karpenter wants to consolidate.
     podDeletionCostManagement: false
+    # -- nodePoolDriftBackoff is ALPHA and is disabled by default.
+    # Setting this to true makes Karpenter back off drift disruption for a NodePool after its drift replacements fail.
+    nodePoolDriftBackoff: false
   # -- AWS-specific Feature Gate configuration values.
   awsFeatureGates:
     # -- nodeClassCEL is ALPHA and is disabled by default.
