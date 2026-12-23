@@ -351,7 +351,7 @@ Node system daemon overhead are the resources reserved for system overhead, the 
   - `resource_type` — The Kubernetes resource type, e.g. `cpu`, `memory`, `pods`.
 
 ### `karpenter_nodes_repair_past_due_time_seconds`
-How long a node has been past due on repair, or 0 while it isn't. Every node that Karpenter manages in a NodePool reports a value. Not reported when node repair is off, with --legacy-node-repair, or before cluster state first syncs. A node's deadline is 15 minutes after the first of its repair policies becomes eligible. If its NodeClaim or any policy eligible at that time sets a termination grace period, the shortest one is added. A node becomes past due once its deadline has passed. It stays past due while any repair policy is eligible, even if the condition that set its deadline recovers. Nodes with the do-not-repair annotation report 0, and so do nodes that repair is rebooting with a time limit on the drain. With no such limit, a rebooting node becomes past due once its deadline has passed and the reboot has run for 15 minutes. The condition and blocked_reason labels are empty while the node isn't past due.
+How long a node has been past due on repair, or 0 while it isn't. Every node that Karpenter manages in a NodePool reports a value. Not reported when node repair is off or before cluster state first syncs. A node's deadline is 15 minutes after the first of its repair policies becomes eligible. If its NodeClaim or any policy eligible at that time sets a termination grace period, the shortest one is added. A node becomes past due once its deadline has passed. It stays past due while any repair policy is eligible, even if the condition that set its deadline recovers. Nodes with the do-not-repair annotation report 0, and so do nodes that repair is rebooting with a time limit on the drain. With no such limit, a rebooting node becomes past due once its deadline has passed and the reboot has run for 15 minutes. The condition and blocked_reason labels are empty while the node isn't past due.
 - Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
 - Stability Level: ALPHA
 - Dimensions:
@@ -371,7 +371,7 @@ How long a node has been past due on repair, or 0 while it isn't. Every node tha
     - `unknown` — Repair gave no reason for the node the last time it ran. For example, it acted on another node first, hit an error, or skipped the node for a reason it doesn't report.
 
 ### `karpenter_nodes_repair_past_due_duration_seconds`
-How long a node was past due on repair, as karpenter_nodes_repair_past_due_time_seconds defines it. Labeled by the nodepool and condition the node last had while past due. Recorded each time a node stops being past due: it is gone, it recovers, repair starts a reboot with a time limit on the drain, a reboot succeeds, or repair stops acting on it, such as for the do-not-repair annotation. A node that stops being past due while Karpenter is down isn't recorded. Not recorded when node repair is off, with --legacy-node-repair, or before cluster state first syncs.
+How long a node was past due on repair, as karpenter_nodes_repair_past_due_time_seconds defines it. Labeled by the nodepool and condition the node last had while past due. Recorded each time a node stops being past due: it is gone, it recovers, repair starts a reboot with a time limit on the drain, a reboot succeeds, or repair stops acting on it, such as for the do-not-repair annotation. A node that stops being past due while Karpenter is down isn't recorded. Not recorded when node repair is off or before cluster state first syncs.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: ALPHA
 - Dimensions:
@@ -379,23 +379,39 @@ How long a node was past due on repair, as karpenter_nodes_repair_past_due_time_
   - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
 
 ### `karpenter_nodes_reboots_total`
-Number of node reboots carried out by Karpenter, labeled by terminal result (succeeded, provider_error, recovery_timeout).
+Number of node reboots carried out by Karpenter, labeled by terminal result (succeeded, provider_error, recovery_timeout) and the disruption reason that committed the reboot.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: BETA
 - Dimensions:
   - `result`
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_reboot_recovery_duration_seconds`
-Time from issuing a reboot until the node proved a new boot and rejoined (bootID changed + Ready). Recorded on successful reboots only.
+Time from issuing a reboot until the node proved a new boot and rejoined (bootID changed + Ready), labeled by the disruption reason that committed the reboot. Recorded on successful reboots only.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
+- Dimensions:
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_reboot_duration_seconds`
-Duration of the full reboot action from request to terminal outcome, labeled by result.
+Duration of the full reboot action from request to terminal outcome, labeled by result and the disruption reason that committed the reboot.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
 - Dimensions:
   - `result`
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_lifetime_duration_seconds`
 The lifetime duration of the nodes since creation.
@@ -1229,7 +1245,7 @@ Total number of errors returned from CloudProvider calls.
 - Stability Level: BETA
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
-  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.
+  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `GetDriftStatus`.
   - `provider` — The name of the cloud provider implementation.
   - `error` — The category of error returned by the CloudProvider call.
     - `NodeClaimNotFoundError` — The NodeClaim's backing instance was not found.
@@ -1244,7 +1260,7 @@ Duration of cloud provider method calls. Labeled by the controller, method name 
 - Stability Level: BETA
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
-  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.
+  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `GetDriftStatus`.
   - `provider` — The name of the cloud provider implementation.
 
 ## Cloudprovider Batcher Metrics
