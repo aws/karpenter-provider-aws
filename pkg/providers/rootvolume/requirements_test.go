@@ -30,17 +30,17 @@ var _ = Describe("Requirements", func() {
 	// supported is an instance and image every requirement accepts.
 	supported := func() (*instance.Instance, amifamily.AMI) {
 		return &instance.Instance{
-			State:          ec2types.InstanceStateNameRunning,
-			Type:           "m5.large",
-			BootMode:       ec2types.InstanceBootModeValuesUefi,
-			EnaSupport:     true,
-			UsageOperation: "RunInstances",
-		}, amifamily.AMI{
-			AmiID:          "ami-target",
-			EnaSupport:     true,
-			UsageOperation: "RunInstances",
-			RootSnapshotID: "snap-target",
-		}
+				State:          ec2types.InstanceStateNameRunning,
+				Type:           "m5.large",
+				BootMode:       ec2types.InstanceBootModeValuesUefi,
+				EnaSupport:     true,
+				UsageOperation: "RunInstances",
+			}, amifamily.AMI{
+				AmiID:          "ami-target",
+				EnaSupport:     true,
+				UsageOperation: "RunInstances",
+				RootSnapshotID: "snap-target",
+			}
 	}
 	DescribeTable("UnsupportedReason",
 		func(change func(*instance.Instance, *amifamily.AMI), reason string) {
