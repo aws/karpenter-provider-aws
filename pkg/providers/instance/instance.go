@@ -88,6 +88,8 @@ type Provider interface {
 	List(context.Context) ([]*Instance, error)
 	Delete(context.Context, string) error
 	Reboot(context.Context, string, string) error
+	// ModifyCapacityReservationTarget re-targets a running instance at a capacity reservation in place.
+	ModifyCapacityReservationTarget(context.Context, string, string) error
 	CreateTags(context.Context, string, map[string]string) error
 }
 
@@ -348,6 +350,27 @@ func (p *DefaultProvider) Reboot(ctx context.Context, id string, operationID str
 			return cloudprovider.NewNodeRebootFailedError(fmt.Errorf("rebooting instance, %w", err))
 		}
 		return fmt.Errorf("rebooting instance, %w", err)
+	}
+	return nil
+}
+
+// ModifyCapacityReservationTarget re-targets a running instance at a capacity reservation with preference
+// capacity-reservations-only, the shape EC2 reports for instances Karpenter launches into a reservation, so releases
+// without migration classify a migrated instance as reserved too.
+func (p *DefaultProvider) ModifyCapacityReservationTarget(ctx context.Context, id string, capacityReservationID string) error {
+	if i, ok := p.instanceCache.Get(id); ok {
+		if inst := i.(*Instance); inst.ZoneID != "" && p.zonalshiftProvider.IsZonalShifted(ctx, inst.ZoneID) {
+			return fmt.Errorf("instance %s is in zonally shifted availability zone %s (%s), skipping capacity reservation modification", id, inst.Zone, inst.ZoneID)
+		}
+	}
+	if _, err := p.ec2api.ModifyInstanceCapacityReservationAttributes(ctx, &ec2.ModifyInstanceCapacityReservationAttributesInput{
+		InstanceId: lo.ToPtr(id),
+		CapacityReservationSpecification: &ec2types.CapacityReservationSpecification{
+			CapacityReservationPreference: ec2types.CapacityReservationPreferenceCapacityReservationsOnly,
+			CapacityReservationTarget:     &ec2types.CapacityReservationTarget{CapacityReservationId: lo.ToPtr(capacityReservationID)},
+		},
+	}); err != nil {
+		return fmt.Errorf("modifying instance capacity reservation attributes, %w", err)
 	}
 	return nil
 }

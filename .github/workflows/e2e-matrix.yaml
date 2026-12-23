@@ -81,6 +81,7 @@ jobs:
             - {name: Scheduling-BestEffort, source: aws}
             - {name: Scheduling-Strict, source: aws}
             - {name: Storage, source: aws}
+            - {name: CapacityReservation, source: aws}
             - {name: Integration, source: all}
             - {name: NodeClaim, source: all}
             - {name: Consolidation, source: aws}

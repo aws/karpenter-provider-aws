@@ -1051,8 +1051,13 @@ This can be further restricted by specifying an owner ID.
 
 For more information on utilizing ODCRs with Karpenter, refer to the [Utilizing ODCRs Task]({{< relref "../tasks/odcrs" >}}).
 
+With the alpha `ReservedCapacityMigration` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}), Karpenter also moves running on-demand nodes into the reservations these terms select, without replacing them.
+Selecting a reservation fills its free slots with running nodes that fit, and removing a reservation from these terms drifts the nodes that migrated into it.
+See [Migrating Running Nodes into Capacity Reservations]({{< relref "../tasks/odcrs#migrating-running-nodes-into-capacity-reservations" >}}).
+
 {{% alert title="Note" color="primary" %}}
 Note that the IAM role Karpenter assumes should have a permissions policy associated with it that grants it permissions to use the [ec2:DescribeCapacityReservations](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html#amazonec2-DescribeCapacityReservations) action to discover capacity reservations and the [ec2:RunInstances](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html#amazonec2-RunInstances) action to run instances in those capacity reservations.
+With `ReservedCapacityMigration`, it also needs [ec2:ModifyInstanceCapacityReservationAttributes](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) to move running instances into them.
 {{% /alert %}}
 
 #### Examples

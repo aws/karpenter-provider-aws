@@ -41,6 +41,9 @@ type Provider interface {
 	MarkLaunched(string)
 	// MarkTerminated returns instanceID's slot to the reservation. Repeat calls for the same instance are no-ops.
 	MarkTerminated(reservationID, instanceID string)
+	// DescribeAvailableInstanceCount reads id's available count from EC2, skipping the cache. A reservation that isn't
+	// active has none.
+	DescribeAvailableInstanceCount(ctx context.Context, id string) (int, error)
 }
 
 type DefaultProvider struct {
@@ -147,6 +150,21 @@ func (p *DefaultProvider) describeByTags(ctx context.Context, queries []*Query) 
 		reservations = append(reservations, queryReservations...)
 	}
 	return reservations, nil
+}
+
+func (p *DefaultProvider) DescribeAvailableInstanceCount(ctx context.Context, id string) (int, error) {
+	out, err := p.batcher.DescribeCapacityReservations(ctx, (&Query{ID: id}).DescribeCapacityReservationsInput())
+	if awserrors.IsNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("describing capacity reservation, %w", err)
+	}
+	r, ok := lo.First(out.CapacityReservations)
+	if !ok {
+		return 0, nil
+	}
+	return int(lo.FromPtr(r.AvailableInstanceCount)), nil
 }
 
 func availability(reservations []*ec2types.CapacityReservation) map[string]int {
