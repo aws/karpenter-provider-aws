@@ -684,8 +684,10 @@ func (in *EC2NodeClass) AMIFamily() string {
 	if in.Spec.AMIFamily != nil {
 		return *in.Spec.AMIFamily
 	}
-	if alias := in.Alias(); alias != nil {
-		return alias.Family
+	if term, ok := lo.Find(in.Spec.AMISelectorTerms, func(term AMISelectorTerm) bool {
+		return term.Alias != ""
+	}); ok {
+		return amiFamilyFromAlias(term.Alias)
 	}
 	// Unreachable: validation enforces that one of the above conditions must be met
 	return AMIFamilyCustom
@@ -717,33 +719,30 @@ func (in *EC2NodeClass) Alias() *Alias {
 	}
 }
 
-func amiFamilyFromAlias(alias string) string {
-	components := strings.Split(alias, "@")
-	if len(components) != 2 {
+var aliasFamilies = lo.SliceToMap(AliasAMIFamilies, func(family string) (string, string) {
+	return strings.ToLower(family), family
+})
+
+func splitAlias(alias string) (string, string) {
+	family, version, ok := strings.Cut(alias, "@")
+	if !ok || strings.Contains(version, "@") {
 		log.Fatalf("failed to parse AMI alias %q, invalid format", alias)
 	}
-	family, ok := lo.Find([]string{
-		AMIFamilyAL2,
-		AMIFamilyAL2023,
-		AMIFamilyBottlerocket,
-		AMIFamilyWindows2019,
-		AMIFamilyWindows2022,
-		AMIFamilyWindows2025,
-	}, func(family string) bool {
-		return strings.ToLower(family) == components[0]
-	})
+	return family, version
+}
+
+func amiFamilyFromAlias(alias string) string {
+	aliasFamily, _ := splitAlias(alias)
+	family, ok := aliasFamilies[aliasFamily]
 	if !ok {
-		log.Fatalf("%q is an invalid alias family", components[0])
+		log.Fatalf("%q is an invalid alias family", aliasFamily)
 	}
 	return family
 }
 
 func amiVersionFromAlias(alias string) string {
-	components := strings.Split(alias, "@")
-	if len(components) != 2 {
-		log.Fatalf("failed to parse AMI alias %q, invalid format", alias)
-	}
-	return components[1]
+	_, version := splitAlias(alias)
+	return version
 }
 
 // EC2NodeClassList contains a list of EC2NodeClass
