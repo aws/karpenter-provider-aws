@@ -51,6 +51,13 @@ If you have another option for using IAM credentials with workloads (e.g. [kube2
 
 {{% script file="./content/en/{VERSION}/getting-started/migrating-from-cas/scripts/step04-controller-iam.sh" language="bash" %}}
 
+{{% alert title="Note" color="warning" %}}
+Earlier versions of this guide used a broader controller policy that was not scoped to the cluster.
+If you already created `KarpenterControllerRole-${CLUSTER_NAME}`, re-run the `controller-policy.json` and `aws iam put-role-policy` commands above to replace it.
+Use the policy from the docs version that matches your Karpenter controller.
+If your controller is older than v1.0, upgrade it first, because this policy requires the `eks:eks-cluster-name` tag that Karpenter adds from v1.0.
+{{% /alert %}}
+
 ## Add tags to subnets and security groups
 
 We need to add tags to our nodegroup subnets so Karpenter will know which subnets to use.
