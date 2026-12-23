@@ -41,6 +41,8 @@ cat << EOF > controller-policy.json
                 "ec2:CreateLaunchTemplate",
                 "ec2:CreateFleet",
                 "ec2:DescribeSpotPriceHistory",
+                "ec2:DescribeReplaceRootVolumeTasks",
+                "ec2:DescribeSnapshots",
                 "pricing:GetProducts"
             ],
             "Effect": "Allow",
@@ -80,6 +82,38 @@ cat << EOF > controller-policy.json
             "Effect": "Allow",
             "Resource": "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:capacity-reservation/*",
             "Sid": "AllowCapacityReservationTargetForModification"
+        },
+        {
+            "Action": "ec2:CreateReplaceRootVolumeTask",
+            "Condition": {
+                "StringLike": {
+                    "ec2:ResourceTag/karpenter.sh/nodepool": "*"
+                }
+            },
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:ec2:*:${AWS_ACCOUNT_ID}:instance/*",
+            "Sid": "ConditionalEC2RootVolumeReplacement"
+        },
+        {
+            "Action": "ec2:CreateReplaceRootVolumeTask",
+            "Effect": "Allow",
+            "Resource": [
+                "arn:${AWS_PARTITION}:ec2:*::image/*",
+                "arn:${AWS_PARTITION}:ec2:*::snapshot/*",
+                "arn:${AWS_PARTITION}:ec2:*:${AWS_ACCOUNT_ID}:volume/*"
+            ],
+            "Sid": "EC2RootVolumeReplacementResources"
+        },
+        {
+            "Action": "ec2:CreateReplaceRootVolumeTask",
+            "Condition": {
+                "StringLike": {
+                    "aws:RequestTag/karpenter.sh/nodepool": "*"
+                }
+            },
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:ec2:*:${AWS_ACCOUNT_ID}:replace-root-volume-task/*",
+            "Sid": "ConditionalEC2RootVolumeReplacementTask"
         },
         {
             "Effect": "Allow",

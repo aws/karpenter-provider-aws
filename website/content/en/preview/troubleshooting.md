@@ -694,6 +694,67 @@ If you have an EC2 instance get launched that is stuck in pending and ultimately
 
 This means that your CNI plugin is out of date. You can find instructions on how to update your plugin [here](https://docs.aws.amazon.com/eks/latest/userguide/managing-vpc-cni.html).
 
+### Node doesn't become Ready after its root volume is replaced
+
+On older AL2023 AMIs, a node with an instance-store RAID0 array (`instanceStorePolicy: RAID0`) doesn't rejoin the cluster after [`amiDriftAction: ReplaceRootVolume`]({{<ref "./concepts/nodeclasses#specamidriftaction" >}}) replaces its root volume.
+The array survives the swap with its data, but the record of it lives on the root volume, so node startup tries to create the array again, fails, and the kubelet never starts.
+The node never becomes `Ready`, and Karpenter deletes the NodeClaim when it isn't `Ready` 20 minutes after the replacement started.
+Move to an AL2023 AMI release that reuses the existing array, or add this to the EC2NodeClass `userData` on older AMIs. It runs early on every boot and records the assembled array when the record is missing, so node startup reuses it:
+
+```bash
+#cloud-boothook
+#!/bin/bash
+set -euo pipefail
+MD_CONFIG=/.aws/mdadm.conf
+if mdadm --detail --scan 2>/dev/null | grep -q "ARRAY" && [ ! -s "$MD_CONFIG" ]; then
+  mkdir -p "$(dirname "$MD_CONFIG")"
+  mdadm --detail --scan > "$MD_CONFIG"
+fi
+```
+
+### Nodes are replaced instead of having their root volume replaced, with `SnapshotNotReadable`
+
+An AMI reports `SnapshotNotReadable` in [`status.amis`]({{<ref "./concepts/nodeclasses#statusamis" >}}) when the account can't create a volume from the AMI's root snapshot, and nodes drifting to it are replaced instead of having their root volume replaced.
+This is common for golden AMIs shared from a central account with launch permission only: instances launch from the AMI, but `CreateReplaceRootVolumeTask` needs the root snapshot itself.
+
+Karpenter checks this with `ec2:DescribeSnapshots`. When the controller can't call it, the AMI reports `Unknown` with the message `not authorized to call ec2:DescribeSnapshots`, then `ChecksIncomplete`, and nodes drifting to it are replaced too; allow the call to fix that.
+
+To replace root volumes from the AMI, share its root snapshot with the account (`create-volume-permission` on the snapshot, and access to its KMS key if it is encrypted with a customer managed key).
+Karpenter reads snapshot permissions again within 5 minutes, and the AMI then reports `supported: true`.
+
+### Nodes are replaced instead of having their root volume replaced, with `InPlaceUpgradeAuthorized` `False`
+
+The EC2NodeClass `InPlaceUpgradeAuthorized` [condition]({{<ref "./concepts/nodeclasses#statusconditions" >}}) is `False` when its `DescribeReplaceRootVolumeTasks` dry run is denied, and its `reason` and `message` name the call.
+While it is `False`, drifted nodes are replaced, and each NodeClaim's `InPlaceUpgradeFallback` event names the same reason. The EC2NodeClass stays `Ready`, so launches aren't affected.
+
+Grant the call named in the message, see [`AllowScopedReplaceRootVolume`]({{<ref "./reference/cloudformation#allowscopedreplacerootvolume" >}}) and the statements after it.
+The dry run's result is kept for 30 minutes, so the condition turns `True` on the next check after that, or right away when the controller restarts.
+A missing `ec2:CreateReplaceRootVolumeTask` or tag-on-create permission doesn't set the condition: each drained node's `RebootFailed` event names `CreateReplaceRootVolumeTaskUnauthorized` or `CreateTagsUnauthorized`, and the node is replaced.
+
+### Root volume left behind after a failed replacement
+
+When a replace root volume task started by [`amiDriftAction: ReplaceRootVolume`]({{<ref "./concepts/nodeclasses#specamidriftaction" >}}) fails after EC2 has detached the root volume, EC2 reattaches the original root volume with `DeleteOnTermination` set to `false`.
+The instance is unreachable until EC2 fails the task, about 30 minutes later, so Karpenter replaces the node as soon as EC2 reports the task as `failing-detached`.
+When the instance terminates, the original root volume is left `available` and keeps billing.
+The same can happen when Karpenter stops waiting on a task that is still unfinished 2 hours after the reboot ended, and records a `RootVolumeReplacementStuck` event.
+Karpenter doesn't track or delete these volumes, so monitor for them and delete the ones you don't need.
+
+Root volumes of instances Karpenter launched carry the same tags as the instance, including `kubernetes.io/cluster/<cluster>` and `karpenter.sh/nodepool`. To list `available` volumes with those tags:
+
+```bash
+aws ec2 describe-volumes \
+  --filters "Name=status,Values=available" \
+            "Name=tag:kubernetes.io/cluster/${CLUSTER_NAME},Values=owned" \
+            "Name=tag-key,Values=karpenter.sh/nodepool" \
+  --query 'Volumes[].{ID:VolumeId,Created:CreateTime,SizeGiB:Size,NodePool:Tags[?Key==`karpenter.sh/nodepool`]|[0].Value}' \
+  --output table
+```
+
+Check each volume before deleting it:
+
+* Volumes you keep on purpose with `deleteOnTermination: false` in [`spec.blockDeviceMappings`]({{<ref "./concepts/nodeclasses#specblockdevicemappings" >}}) match the same filter.
+* Karpenter tags the new root volume of each replacement like the instance, so a root volume created by an earlier successful replacement matches the filter too.
+
 ### Node terminates before ready on failed encrypted EBS volume
 
 If you are using a custom launch template and an encrypted EBS volume, the IAM principal launching the node may not have sufficient permissions to use the KMS customer managed key (CMK) for the EC2 EBS root volume.
