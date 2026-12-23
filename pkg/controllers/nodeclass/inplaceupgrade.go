@@ -16,14 +16,10 @@ package nodeclass
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/ec2"
-	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	"k8s.io/utils/clock"
@@ -33,7 +29,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
-	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
 	awserrors "github.com/aws/karpenter-provider-aws/pkg/errors"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
@@ -41,8 +36,6 @@ import (
 )
 
 const (
-	// snapshotReadableTTL keeps snapshot results for about one AMI reconcile period, so sharing changes are picked up.
-	snapshotReadableTTL = 5 * time.Minute
 	// inPlaceUpgradeRequeue is how soon checks that could not complete are retried.
 	inPlaceUpgradeRequeue = time.Minute
 	// unknownSinceTTL drops the Unknown start times of a deleted EC2NodeClass. Every reconcile while an AMI is Unknown
@@ -68,24 +61,22 @@ const (
 // fails the reconcile, so it can't block launches; a check that can't complete reports Unknown. Permissions are
 // reported by InPlaceUpgradeAuthorization.
 type InPlaceUpgrade struct {
-	clk           clock.Clock
-	recorder      events.Recorder
-	amiProvider   amifamily.Provider
-	ec2api        sdk.EC2API
-	snapshotCache *cache.Cache
+	clk                clock.Clock
+	recorder           events.Recorder
+	amiProvider        amifamily.Provider
+	rootVolumeProvider rootvolume.Provider
 	// unknownSince maps an EC2NodeClass UID to when each of its AMIs' results became Unknown. It is in memory, so a
 	// restart or leader change restarts a grace period that hasn't ended.
 	unknownSince *cache.Cache
 }
 
-func NewInPlaceUpgradeReconciler(clk clock.Clock, recorder events.Recorder, amiProvider amifamily.Provider, ec2api sdk.EC2API) *InPlaceUpgrade {
+func NewInPlaceUpgradeReconciler(clk clock.Clock, recorder events.Recorder, amiProvider amifamily.Provider, rootVolumeProvider rootvolume.Provider) *InPlaceUpgrade {
 	return &InPlaceUpgrade{
-		clk:           clk,
-		recorder:      recorder,
-		amiProvider:   amiProvider,
-		ec2api:        ec2api,
-		snapshotCache: cache.New(snapshotReadableTTL, time.Minute),
-		unknownSince:  cache.New(unknownSinceTTL, time.Minute),
+		clk:                clk,
+		recorder:           recorder,
+		amiProvider:        amiProvider,
+		rootVolumeProvider: rootVolumeProvider,
+		unknownSince:       cache.New(unknownSinceTTL, time.Minute),
 	}
 }
 
@@ -162,7 +153,7 @@ func (u *InPlaceUpgrade) newScope(ctx context.Context, nodeClass *v1.EC2NodeClas
 	sort.Strings(snapshotIDs)
 	s := &inPlaceScope{nodeClass: nodeClass}
 	s.readable = sync.OnceValues(func() (map[string]bool, error) {
-		readable, err := u.readableSnapshots(ctx, snapshotIDs)
+		readable, err := u.rootVolumeProvider.SnapshotsReadable(ctx, snapshotIDs)
 		if err != nil {
 			log.FromContext(ctx).Error(err, "failed checking ami snapshots for in-place upgrade")
 		}
@@ -233,53 +224,4 @@ func (u *InPlaceUpgrade) checksIncomplete(current, result *v1.InPlaceUpgrade, si
 		return result
 	}
 	return &v1.InPlaceUpgrade{Supported: false, Reason: v1.InPlaceUpgradeReasonChecksIncomplete, Message: result.Message}
-}
-
-// readableSnapshots reports, for each snapshot it could check, whether the account can create a volume from it.
-// Snapshots missing from the result could not be checked.
-func (u *InPlaceUpgrade) readableSnapshots(ctx context.Context, snapshotIDs []string) (map[string]bool, error) {
-	out := map[string]bool{}
-	var misses []string
-	for _, id := range snapshotIDs {
-		if v, ok := u.snapshotCache.Get(id); ok {
-			out[id] = v.(bool)
-			continue
-		}
-		misses = append(misses, id)
-	}
-	if len(misses) == 0 {
-		return out, nil
-	}
-	found, err := u.describeSnapshots(ctx, misses)
-	if err != nil {
-		return out, fmt.Errorf("describing snapshots, %w", err)
-	}
-	for _, id := range misses {
-		out[id] = found[id]
-		u.snapshotCache.SetDefault(id, found[id])
-	}
-	return out, nil
-}
-
-// describeSnapshots returns the snapshots among snapshotIDs the account can create a volume from. Without owner or
-// restorable-by parameters, DescribeSnapshots returns every snapshot the account can create a volume from: its own,
-// those shared with it and public ones. The snapshot-id filter drops the ones it can't read from the result, where
-// listing them in SnapshotIds would fail the whole call.
-func (u *InPlaceUpgrade) describeSnapshots(ctx context.Context, snapshotIDs []string) (map[string]bool, error) {
-	found := map[string]bool{}
-	for _, chunk := range lo.Chunk(snapshotIDs, 200) {
-		paginator := ec2.NewDescribeSnapshotsPaginator(u.ec2api, &ec2.DescribeSnapshotsInput{
-			Filters: []ec2types.Filter{{Name: aws.String("snapshot-id"), Values: chunk}},
-		})
-		for paginator.HasMorePages() {
-			page, err := paginator.NextPage(ctx)
-			if err != nil {
-				return nil, err
-			}
-			for _, snapshot := range page.Snapshots {
-				found[lo.FromPtr(snapshot.SnapshotId)] = true
-			}
-		}
-	}
-	return found, nil
 }

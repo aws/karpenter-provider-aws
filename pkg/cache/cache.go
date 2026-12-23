@@ -64,6 +64,9 @@ const (
 	RootVolumeTasksTTL = time.Hour
 	// RootVolumeDescribeDeniedTTL is how long replace root volume tasks aren't described after a describe was denied
 	RootVolumeDescribeDeniedTTL = 5 * time.Minute
+	// RootVolumeSnapshotsTTL is how long whether the account can create a volume from a root snapshot stays cached. It
+	// is about one AMI reconcile period, so sharing changes are picked up.
+	RootVolumeSnapshotsTTL = 5 * time.Minute
 )
 
 const (

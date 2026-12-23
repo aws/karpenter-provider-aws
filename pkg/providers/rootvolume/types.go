@@ -95,9 +95,9 @@ func (t *Task) Detached() bool {
 	return t != nil && (t.State == TaskStateFailingDetached || t.State == ec2types.ReplaceRootVolumeTaskStateFailedDetached)
 }
 
-// Provider makes every CreateReplaceRootVolumeTask and DescribeReplaceRootVolumeTasks call. Unless both the
-// ReplaceRootVolume AWS feature gate and the InPlaceDrift feature gate are enabled it makes none: Get returns no task
-// and Replace returns a NodeRebootFailedError.
+// Provider makes every CreateReplaceRootVolumeTask and DescribeReplaceRootVolumeTasks call, and the DescribeSnapshots
+// calls that check root snapshots. Unless both the ReplaceRootVolume AWS feature gate and the InPlaceDrift feature gate
+// are enabled it makes no task call: Get returns no task and Replace returns a NodeRebootFailedError.
 type Provider interface {
 	// Replace uses the operation's Token as EC2's client token, so a retry returns the operation's task in its current
 	// state, failed or not, instead of starting another. An EC2 rejection a retry can't fix returns a
@@ -108,4 +108,8 @@ type Provider interface {
 	// and Replace fill, unless SkipCache is passed. While describe is denied it returns ErrDescribeDenied for
 	// awscache.RootVolumeDescribeDeniedTTL, even for a cached task.
 	Get(ctx context.Context, instanceID string, opts ...Options) (*Task, error)
+	// SnapshotsReadable reports, for each snapshot it could check, whether the account can create a volume from it.
+	// Snapshots missing from the result could not be checked. Results are cached for awscache.RootVolumeSnapshotsTTL;
+	// on an error it returns the cached results along with the error, and caches nothing new.
+	SnapshotsReadable(ctx context.Context, snapshotIDs []string) (map[string]bool, error)
 }

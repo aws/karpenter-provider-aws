@@ -55,6 +55,7 @@ var fakeEC2API *fake.EC2API
 var fakeClock *clock.FakeClock
 var provider *rootvolume.DefaultProvider
 var taskCache *cache.Cache
+var snapshotCache *cache.Cache
 
 func TestRootVolume(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -77,7 +78,8 @@ var _ = BeforeEach(func() {
 	fakeEC2API.Reset()
 	fakeClock = clock.NewFakeClock(time.Now())
 	taskCache = cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval)
-	provider = rootvolume.NewDefaultProvider(ctx, fakeEC2API, fakeClock, clusterName, taskCache)
+	snapshotCache = cache.New(awscache.RootVolumeSnapshotsTTL, awscache.DefaultCleanupInterval)
+	provider = rootvolume.NewDefaultProvider(ctx, fakeEC2API, fakeClock, clusterName, taskCache, snapshotCache)
 	rootvolume.TasksTotal.Reset()
 	rootvolume.TaskDurationSeconds.Reset()
 })
@@ -342,7 +344,8 @@ var _ = Describe("Replace", func() {
 	DescribeTable("should return a retryable error and describe on the next Get when the operation's task has other parameters",
 		func(otherImage bool, otherTags map[string]string) {
 			// Another leader read the instance before the task existed, so its cache says there is no task.
-			other := rootvolume.NewDefaultProvider(ctx, fakeEC2API, fakeClock, clusterName, cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval))
+			other := rootvolume.NewDefaultProvider(ctx, fakeEC2API, fakeClock, clusterName, cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval),
+				cache.New(awscache.RootVolumeSnapshotsTTL, awscache.DefaultCleanupInterval))
 			Expect(other.Get(ctx, instanceID)).To(BeNil())
 			created, err := provider.Replace(ctx, instanceID, imageID, operationID, map[string]string{"team": "a"})
 			Expect(err).ToNot(HaveOccurred())
@@ -816,5 +819,128 @@ var _ = Describe("Metrics", func() {
 		Expect(err).ToNot(HaveOccurred())
 		_, found := FindMetricWithLabelValues("karpenter_cloudprovider_root_volume_replacement_tasks_total", map[string]string{"outcome": "succeeded"})
 		Expect(found).To(BeFalse())
+	})
+})
+
+var _ = Describe("SnapshotsReadable", func() {
+	var snapshotAPI *fake.SnapshotAPI
+
+	BeforeEach(func() {
+		snapshotAPI = fakeEC2API.Snapshots
+	})
+
+	It("should report shared and public snapshots readable and others unreadable, in one call", func() {
+		snapshotAPI.SetReadable("snap-shared")
+		snapshotAPI.SetPublic("snap-public")
+		readable, err := provider.SnapshotsReadable(ctx, []string{"snap-shared", "snap-public", "snap-0123456789abcdef0", "not-a-snap"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(readable).To(Equal(map[string]bool{"snap-shared": true, "snap-public": true, "snap-0123456789abcdef0": false, "not-a-snap": false}))
+		Expect(snapshotAPI.Calls).To(HaveLen(1))
+		input := snapshotAPI.Calls[0]
+		// No restorable-by or owner values, so public snapshots are returned too, and no SnapshotIds, which would
+		// fail the whole call when one snapshot isn't visible.
+		Expect(input.RestorableByUserIds).To(BeEmpty())
+		Expect(input.OwnerIds).To(BeEmpty())
+		Expect(input.SnapshotIds).To(BeEmpty())
+		Expect(input.Filters).To(HaveLen(1))
+		Expect(aws.ToString(input.Filters[0].Name)).To(Equal("snapshot-id"))
+		Expect(input.Filters[0].Values).To(ConsistOf("snap-shared", "snap-public", "snap-0123456789abcdef0", "not-a-snap"))
+	})
+	It("should split more than 200 snapshot IDs across calls, filtering by snapshot-id and never listing SnapshotIds", func() {
+		ids := lo.Times(201, func(i int) string {
+			id := fmt.Sprintf("snap-%03d", i)
+			snapshotAPI.SetReadable(id)
+			return id
+		})
+		readable, err := provider.SnapshotsReadable(ctx, ids)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(readable).To(HaveLen(201))
+		for _, id := range ids {
+			Expect(readable[id]).To(BeTrue(), "snapshot %s", id)
+		}
+		Expect(snapshotAPI.Calls).To(HaveLen(2))
+		var values []string
+		for _, call := range snapshotAPI.Calls {
+			Expect(call.SnapshotIds).To(BeEmpty())
+			Expect(call.Filters).To(HaveLen(1))
+			Expect(aws.ToString(call.Filters[0].Name)).To(Equal("snapshot-id"))
+			Expect(len(call.Filters[0].Values)).To(BeNumerically("<=", 200))
+			values = append(values, call.Filters[0].Values...)
+		}
+		Expect(values).To(ConsistOf(ids))
+	})
+	It("should read every page", func() {
+		snapshotAPI.PageSize = 1
+		snapshotAPI.SetReadable("snap-a")
+		snapshotAPI.SetReadable("snap-b")
+		readable, err := provider.SnapshotsReadable(ctx, []string{"snap-a", "snap-b"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(readable).To(Equal(map[string]bool{"snap-a": true, "snap-b": true}))
+		Expect(snapshotAPI.CallCount()).To(Equal(2))
+	})
+	It("should cache readable and unreadable results, describing only the snapshots it hasn't cached", func() {
+		snapshotAPI.SetReadable("snap-a")
+		_, err := provider.SnapshotsReadable(ctx, []string{"snap-a", "snap-b"})
+		Expect(err).ToNot(HaveOccurred())
+		readable, err := provider.SnapshotsReadable(ctx, []string{"snap-a", "snap-b", "snap-c"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(readable).To(Equal(map[string]bool{"snap-a": true, "snap-b": false, "snap-c": false}))
+		Expect(snapshotAPI.Calls).To(HaveLen(2))
+		Expect(snapshotAPI.Calls[1].Filters[0].Values).To(ConsistOf("snap-c"))
+		_, err = provider.SnapshotsReadable(ctx, []string{"snap-a", "snap-b", "snap-c"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(snapshotAPI.CallCount()).To(Equal(2))
+	})
+	It("should describe a snapshot again once its entry expires", func() {
+		short := rootvolume.NewDefaultProvider(ctx, fakeEC2API, fakeClock, clusterName, taskCache, cache.New(time.Millisecond, awscache.DefaultCleanupInterval))
+		_, err := short.SnapshotsReadable(ctx, []string{"snap-a"})
+		Expect(err).ToNot(HaveOccurred())
+		// go-cache expires on wall-clock time.
+		time.Sleep(5 * time.Millisecond)
+		snapshotAPI.SetReadable("snap-a")
+		readable, err := short.SnapshotsReadable(ctx, []string{"snap-a"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(readable).To(Equal(map[string]bool{"snap-a": true}))
+		Expect(snapshotAPI.CallCount()).To(Equal(2))
+	})
+	It("should return the cached results with the error, and cache nothing new, when a call fails", func() {
+		snapshotAPI.SetReadable("snap-a")
+		_, err := provider.SnapshotsReadable(ctx, []string{"snap-a"})
+		Expect(err).ToNot(HaveOccurred())
+		snapshotAPI.Error = fmt.Errorf("throttled")
+		readable, err := provider.SnapshotsReadable(ctx, []string{"snap-a", "snap-b"})
+		Expect(err).To(MatchError(ContainSubstring("throttled")))
+		Expect(readable).To(Equal(map[string]bool{"snap-a": true}))
+		snapshotAPI.Error = nil
+		snapshotAPI.SetReadable("snap-b")
+		readable, err = provider.SnapshotsReadable(ctx, []string{"snap-a", "snap-b"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(readable).To(Equal(map[string]bool{"snap-a": true, "snap-b": true}))
+		Expect(snapshotAPI.CallCount()).To(Equal(3))
+	})
+	It("should return an unauthorized error, without caching, when DescribeSnapshots is denied", func() {
+		snapshotAPI.Denied = true
+		readable, err := provider.SnapshotsReadable(ctx, []string{"snap-a"})
+		Expect(awserrors.IsUnauthorizedOperationError(err)).To(BeTrue())
+		Expect(readable).To(BeEmpty())
+		_, err = provider.SnapshotsReadable(ctx, []string{"snap-a"})
+		Expect(awserrors.IsUnauthorizedOperationError(err)).To(BeTrue())
+		Expect(snapshotAPI.CallCount()).To(Equal(2))
+	})
+	It("should describe a snapshot once for concurrent checks", func() {
+		snapshotAPI.SetReadable("snap-a")
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Add(1)
+			go func() {
+				defer GinkgoRecover()
+				defer wg.Done()
+				readable, err := provider.SnapshotsReadable(ctx, []string{"snap-a"})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(readable).To(Equal(map[string]bool{"snap-a": true}))
+			}()
+		}
+		wg.Wait()
+		Expect(snapshotAPI.CallCount()).To(Equal(1))
 	})
 })

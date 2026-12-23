@@ -283,6 +283,7 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		operator.Clock,
 		options.FromContext(ctx).ClusterName,
 		cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval),
+		cache.New(awscache.RootVolumeSnapshotsTTL, awscache.DefaultCleanupInterval),
 	)
 
 	// Setup field indexers on instanceID -- used by the interruption and instance status controllers

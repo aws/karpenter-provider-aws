@@ -87,16 +87,23 @@ type DefaultProvider struct {
 	// and has no Karpenter task; a missing key means it hasn't been described since the entry expired or was dropped, so
 	// Get describes it.
 	taskCache *cache.Cache
+
+	// snapshotMu is held across a snapshot check, so concurrent checks of the same snapshot make one call.
+	snapshotMu sync.Mutex
+	// snapshotCache maps a snapshot ID to whether the account can create a volume from it.
+	snapshotCache *cache.Cache
 }
 
-// NewDefaultProvider uses taskCache's default expiration for instances without an unfinished task.
-func NewDefaultProvider(ctx context.Context, ec2api sdk.EC2API, clk clock.Clock, clusterName string, taskCache *cache.Cache) *DefaultProvider {
+// NewDefaultProvider uses taskCache's default expiration for instances without an unfinished task, and snapshotCache's
+// for every snapshot.
+func NewDefaultProvider(ctx context.Context, ec2api sdk.EC2API, clk clock.Clock, clusterName string, taskCache, snapshotCache *cache.Cache) *DefaultProvider {
 	return &DefaultProvider{
-		ec2api:      ec2api,
-		batcher:     batcher.NewDescribeReplaceRootVolumeTasksBatcher(ctx, ec2api),
-		clk:         clk,
-		clusterName: clusterName,
-		taskCache:   taskCache,
+		ec2api:        ec2api,
+		batcher:       batcher.NewDescribeReplaceRootVolumeTasksBatcher(ctx, ec2api),
+		clk:           clk,
+		clusterName:   clusterName,
+		taskCache:     taskCache,
+		snapshotCache: snapshotCache,
 	}
 }
 
@@ -207,6 +214,55 @@ func (p *DefaultProvider) Get(ctx context.Context, instanceID string, opts ...Op
 		return p.update(instanceID, nil, false), nil
 	}
 	return p.update(instanceID, lo.ToPtr(lo.MaxBy(ours, newer)), false), nil
+}
+
+func (p *DefaultProvider) SnapshotsReadable(ctx context.Context, snapshotIDs []string) (map[string]bool, error) {
+	p.snapshotMu.Lock()
+	defer p.snapshotMu.Unlock()
+	out := map[string]bool{}
+	var misses []string
+	for _, id := range lo.Uniq(snapshotIDs) {
+		if v, ok := p.snapshotCache.Get(id); ok {
+			out[id] = v.(bool)
+			continue
+		}
+		misses = append(misses, id)
+	}
+	if len(misses) == 0 {
+		return out, nil
+	}
+	found, err := p.describeSnapshots(ctx, misses)
+	if err != nil {
+		return out, fmt.Errorf("describing snapshots, %w", err)
+	}
+	for _, id := range misses {
+		out[id] = found[id]
+		p.snapshotCache.SetDefault(id, found[id])
+	}
+	return out, nil
+}
+
+// describeSnapshots returns the snapshots among snapshotIDs the account can create a volume from. Without owner or
+// restorable-by parameters, DescribeSnapshots returns every snapshot the account can create a volume from: its own,
+// those shared with it and public ones. The snapshot-id filter drops the ones it can't read from the result, where
+// listing them in SnapshotIds would fail the whole call.
+func (p *DefaultProvider) describeSnapshots(ctx context.Context, snapshotIDs []string) (map[string]bool, error) {
+	found := map[string]bool{}
+	for _, chunk := range lo.Chunk(snapshotIDs, 200) {
+		paginator := ec2.NewDescribeSnapshotsPaginator(p.ec2api, &ec2.DescribeSnapshotsInput{
+			Filters: []ec2types.Filter{{Name: aws.String("snapshot-id"), Values: chunk}},
+		})
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return nil, err
+			}
+			for _, snapshot := range page.Snapshots {
+				found[lo.FromPtr(snapshot.SnapshotId)] = true
+			}
+		}
+	}
+	return found, nil
 }
 
 func UnauthorizedReason(action string) string {

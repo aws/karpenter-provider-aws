@@ -38,7 +38,6 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/controllers/nodeclass"
 	"github.com/aws/karpenter-provider-aws/pkg/fake"
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
-	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -79,7 +78,7 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 	newController := func() *nodeclass.Controller {
 		return nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, events.NewRecorder(&record.FakeRecorder{}), fake.DefaultRegion,
 			awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider,
-			awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.EC2API, awsEnv.ValidationCache,
+			awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache,
 			awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 	}
 
@@ -142,16 +141,9 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 		ExpectObjectReconciled(ctx, env.Client, inPlaceController, nodeClass)
 		Expect(inPlaceUpgrade("ami-amd64")).To(Equal(&v1.InPlaceUpgrade{Supported: true}))
 		Expect(inPlaceUpgrade("ami-arm64")).To(Equal(&v1.InPlaceUpgrade{Supported: true}))
+		// Both AMIs' root snapshots are checked in one call.
 		Expect(snapshotAPI.Calls).To(HaveLen(1))
-		input := snapshotAPI.Calls[0]
-		// No restorable-by or owner values, so public snapshots are returned too, and no SnapshotIds, which would
-		// fail the whole call when one snapshot isn't visible.
-		Expect(input.RestorableByUserIds).To(BeEmpty())
-		Expect(input.OwnerIds).To(BeEmpty())
-		Expect(input.SnapshotIds).To(BeEmpty())
-		Expect(input.Filters).To(HaveLen(1))
-		Expect(aws.ToString(input.Filters[0].Name)).To(Equal("snapshot-id"))
-		Expect(input.Filters[0].Values).To(ConsistOf("snap-amd64", "snap-arm64"))
+		Expect(snapshotAPI.Calls[0].Filters[0].Values).To(ConsistOf("snap-amd64", "snap-arm64"))
 	})
 	It("should check the root device's snapshot, not other volumes in the AMI", func() {
 		snapshotAPI.SetReadable("snap-data")
@@ -237,7 +229,7 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 		// The AMI reconciler normally leaves the list cached; drop it so the in-place reconciler's own List fails.
 		awsEnv.AMICache.Flush()
 		awsEnv.EC2API.NextError.Set(fmt.Errorf("throttled"))
-		result, err := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), awsEnv.AMIProvider, awsEnv.EC2API).Reconcile(ctx, nodeClass)
+		result, err := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), awsEnv.AMIProvider, awsEnv.RootVolumeProvider).Reconcile(ctx, nodeClass)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(time.Minute))
 		Expect(nodeClass.Status.AMIs).To(HaveLen(2))
@@ -302,7 +294,7 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 			{ID: "ami-amd64", Requirements: []corev1.NodeSelectorRequirement{{Key: v1.LabelInstanceGPUCount, Operator: corev1.NodeSelectorOpExists}}},
 			{ID: "ami-amd64", Requirements: []corev1.NodeSelectorRequirement{{Key: v1.LabelInstanceAcceleratorCount, Operator: corev1.NodeSelectorOpExists}}},
 		}
-		_, err := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), awsEnv.AMIProvider, awsEnv.EC2API).Reconcile(ctx, nodeClass)
+		_, err := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), awsEnv.AMIProvider, awsEnv.RootVolumeProvider).Reconcile(ctx, nodeClass)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(nodeClass.Status.AMIs[0].InPlaceUpgrade).To(Equal(&v1.InPlaceUpgrade{Supported: true}))
 		Expect(nodeClass.Status.AMIs[1].InPlaceUpgrade).To(Equal(&v1.InPlaceUpgrade{Supported: true}))
@@ -322,36 +314,6 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 		Entry("well formed but unknown", "snap-0123456789abcdef0"),
 		Entry("malformed", "not-a-snap"),
 	)
-	It("should split more than 200 snapshot IDs across calls, filtering by snapshot-id and never listing SnapshotIds", func() {
-		amis := lo.Times(201, func(i int) amifamily.AMI {
-			snapshotAPI.SetReadable(fmt.Sprintf("snap-%03d", i))
-			return amifamily.AMI{AmiID: fmt.Sprintf("ami-%03d", i), RootSnapshotID: fmt.Sprintf("snap-%03d", i)}
-		})
-		nodeClass.Status.AMIs = lo.Map(amis, func(ami amifamily.AMI, _ int) v1.AMI { return v1.AMI{ID: ami.AmiID} })
-		_, err := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), listedAMIs{amis: amis}, awsEnv.EC2API).Reconcile(ctx, nodeClass)
-		Expect(err).ToNot(HaveOccurred())
-		for _, ami := range nodeClass.Status.AMIs {
-			Expect(ami.InPlaceUpgrade).To(Equal(&v1.InPlaceUpgrade{Supported: true}), "ami %s", ami.ID)
-		}
-		Expect(snapshotAPI.Calls).To(HaveLen(2))
-		var values []string
-		for _, call := range snapshotAPI.Calls {
-			Expect(call.SnapshotIds).To(BeEmpty())
-			Expect(call.Filters).To(HaveLen(1))
-			Expect(aws.ToString(call.Filters[0].Name)).To(Equal("snapshot-id"))
-			Expect(len(call.Filters[0].Values)).To(BeNumerically("<=", 200))
-			values = append(values, call.Filters[0].Values...)
-		}
-		Expect(values).To(HaveLen(201))
-	})
-	It("should read every page of the snapshot check", func() {
-		snapshotAPI.PageSize = 1
-		ExpectApplied(ctx, env.Client, nodeClass)
-		ExpectObjectReconciled(ctx, env.Client, inPlaceController, nodeClass)
-		Expect(inPlaceUpgrade("ami-amd64")).To(Equal(&v1.InPlaceUpgrade{Supported: true}))
-		Expect(inPlaceUpgrade("ami-arm64")).To(Equal(&v1.InPlaceUpgrade{Supported: true}))
-		Expect(snapshotAPI.CallCount()).To(Equal(2))
-	})
 	It("should report Unknown, naming the permission, and retry when DescribeSnapshots is denied", func() {
 		snapshotAPI.Denied = true
 		ExpectApplied(ctx, env.Client, nodeClass)
@@ -411,7 +373,7 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 					recorder = record.NewFakeRecorder(100)
 					nodeClassController = nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, events.NewRecorder(recorder), fake.DefaultRegion,
 						awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider,
-						awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.EC2API, awsEnv.ValidationCache,
+						awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache,
 						awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 				})
 				It("should make no in-place EC2 calls and write no inPlaceUpgrade", func() {
@@ -566,7 +528,7 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 			// The reconcilers are driven directly, so the in-place reconciler's own AMI List can fail while status.amis
 			// is kept.
 			amiReconciler := nodeclass.NewAMIReconciler(awsEnv.Clock, awsEnv.AMIProvider)
-			reconciler := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), awsEnv.AMIProvider, awsEnv.EC2API)
+			reconciler := nodeclass.NewInPlaceUpgradeReconciler(awsEnv.Clock, events.NewRecorder(&record.FakeRecorder{}), awsEnv.AMIProvider, awsEnv.RootVolumeProvider)
 			run := func(r reconcile.TypedReconciler[*v1.EC2NodeClass]) *v1.InPlaceUpgrade {
 				GinkgoHelper()
 				_, err := r.Reconcile(ctx, nodeClass)
@@ -637,16 +599,3 @@ var _ = Describe("NodeClass InPlaceUpgrade Status Controller", func() {
 		})
 	})
 })
-
-// listedAMIs is an AMI provider whose List returns amis, which can hold more AMIs than an EC2NodeClass resolves.
-type listedAMIs struct {
-	amis amifamily.AMIs
-}
-
-func (l listedAMIs) List(context.Context, *v1.EC2NodeClass) (amifamily.AMIs, error) {
-	return l.amis, nil
-}
-
-func (l listedAMIs) Get(context.Context, *v1.EC2NodeClass, string) (amifamily.AMI, error) {
-	panic("the in-place upgrade reconciler reads every AMI with List")
-}

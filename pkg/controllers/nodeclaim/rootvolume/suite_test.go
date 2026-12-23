@@ -83,7 +83,8 @@ var _ = BeforeEach(func() {
 	fakeEC2API.Reset()
 	fakeClock = clock.NewFakeClock(time.Now().Truncate(time.Second))
 	// A fresh provider per spec so the task cache doesn't leak between specs
-	provider = rootvolumeprovider.NewDefaultProvider(ctx, fakeEC2API, fakeClock, "test-cluster", cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval))
+	provider = rootvolumeprovider.NewDefaultProvider(ctx, fakeEC2API, fakeClock, "test-cluster", cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval),
+		cache.New(awscache.RootVolumeSnapshotsTTL, awscache.DefaultCleanupInterval))
 	fakeRecorder = record.NewFakeRecorder(10)
 	controller = rootvolume.NewController(env.Client, corecloudproviderfake.NewCloudProvider(), fakeClock, events.NewRecorder(fakeRecorder), provider)
 })
