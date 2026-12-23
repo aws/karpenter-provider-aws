@@ -98,6 +98,9 @@ An instance launched into an ODCR is not necessarily in that ODCR indefinitely.
 The ODCR could expire, be cancelled, or the instance could be manually removed from the ODCR.
 If any of these occur, and Karpenter detects that the instance no longer belongs to an ODCR, it will update the `karpenter.sh/capacity-type` label to `on-demand`.
 
+Without the `ReservedCapacityMigration` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}), the node keeps its `karpenter.k8s.aws/capacity-reservation-interruptible` label. No on-demand offering allows that label, so once the NodeClaim is more than an hour old, Karpenter marks it drifted (`InstanceTypeNotFound`) and replaces it.
+With `ReservedCapacityMigration`, Karpenter also removes that label, and the node keeps running as on-demand. See [Behavior changes](#behavior-changes).
+
 ### Capacity Blocks
 
 Unlike default ODCRs, Capacity Blocks must have an end time.
@@ -129,6 +132,22 @@ Karpenter will begin draining nodes launched for IODCRs when the 2-minute interr
 With the `ReservedCapacityMigration` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) enabled, Karpenter moves running on-demand nodes into a capacity reservation the EC2NodeClass selects, without replacing them. No pods or nodes restart.
 It uses [ModifyInstanceCapacityReservationAttributes](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceCapacityReservationAttributes.html), which needs the `ec2:ModifyInstanceCapacityReservationAttributes` permission on the controller role.
 The gate has no effect without the `ReservedCapacity` feature gate.
+
+### Behavior changes
+
+{{% alert title="Warning" color="warning" %}}
+Enabling `ReservedCapacityMigration` changes how Karpenter treats nodes that already exist:
+
+- **Running on-demand nodes become reserved.** A node that fits a selected reservation is re-targeted at it and relabeled `karpenter.sh/capacity-type: reserved` with the reservation's labels. Pods on it keep running. A pod that requires `on-demand`, or a DaemonSet that would start running on the node once it's `reserved`, stops the move, but one that shows up while the node moves doesn't stop the relabel. Anything else that selects nodes by these labels, such as load balancer target node labels, sees the change.
+- **Selected reservations fill with running nodes.** Their free slots are no longer kept for scale-up.
+- **Nodes whose reservation ended move again.** A node whose reservation is cancelled or expires is relabeled `on-demand`, then moved into another selected reservation that fits, so its labels go `reserved`, `on-demand`, `reserved`.
+- **Demoted nodes are no longer replaced by drift.** Karpenter removes `karpenter.k8s.aws/capacity-reservation-interruptible` along with the other reservation labels when it relabels a node `on-demand`. Without the gate, that label stays and drift replaces the node once its NodeClaim is an hour old. See [Expiration](#expiration).
+- **Migrated nodes are reserved for consolidation and drift.** Consolidation prices them as reserved, and removing their reservation from `capacityReservationSelectorTerms` drifts them.
+- **Moves can't be undone.** A moved node stays in its reservation until it's replaced or the reservation ends, and a node that queues for a full reservation can't be moved elsewhere. See [When a move queues](#when-a-move-queues).
+- **New EC2 calls and permission.** Karpenter calls `ModifyInstanceCapacityReservationAttributes`, which every cluster in the account and Region shares one request limit for, plus more `DescribeInstances` and `DescribeCapacityReservations`. It needs the `ec2:ModifyInstanceCapacityReservationAttributes` permission, and emits `CapacityReservationMigrationFailed` Warnings without it.
+- **A new NodeClaim annotation.** Karpenter sets `karpenter.k8s.aws/capacity-reservation-migrated` on NodeClaims it moves.
+- **Turning the gate off doesn't undo moves.** Moved nodes stay in their reservations. A node that was mid-move can stay labeled `on-demand` while EC2 bills it against the reservation.
+{{% /alert %}}
 
 ### Example
 
