@@ -39,6 +39,15 @@ type AMI struct {
 	CreationDate string
 	Deprecated   bool
 	Requirements scheduling.Requirements
+	// The attributes below decide whether an instance can move to the AMI by replacing its root volume.
+	BootMode        ec2types.BootModeValues
+	EnaSupport      bool
+	SriovNetSupport string
+	TpmSupport      ec2types.TpmSupportValues
+	HasProductCodes bool
+	// UsageOperation is the AMI's billing code, such as RunInstances for Linux/UNIX.
+	UsageOperation string
+	RootSnapshotID string
 }
 
 type AMIs []AMI

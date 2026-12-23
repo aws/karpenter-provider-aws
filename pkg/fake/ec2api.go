@@ -87,15 +87,26 @@ type EC2Behavior struct {
 	// InvalidCapacityReservationIDs fails DescribeCapacityReservations with the mapped EC2 error code when any requested
 	// ID is in it, as EC2 does.
 	InvalidCapacityReservationIDs sync.Map // map[cr-id]error code
+
+	ReplaceRootVolumeTaskBehavior
 }
 
 type EC2API struct {
 	sdk.EC2API
 	EC2Behavior
+	Snapshots *SnapshotAPI
 }
 
 func NewEC2API() *EC2API {
-	return &EC2API{}
+	return &EC2API{Snapshots: NewSnapshotAPI()}
+}
+
+// DescribeSnapshots sees no snapshot when Snapshots is nil.
+func (e *EC2API) DescribeSnapshots(ctx context.Context, input *ec2.DescribeSnapshotsInput, opts ...func(*ec2.Options)) (*ec2.DescribeSnapshotsOutput, error) {
+	if e.Snapshots == nil {
+		return &ec2.DescribeSnapshotsOutput{}, nil
+	}
+	return e.Snapshots.DescribeSnapshots(ctx, input, opts...)
 }
 
 // DefaultSupportedUsageClasses is a var because []*string can't be a const
@@ -148,6 +159,10 @@ func (e *EC2API) Reset() {
 		return true
 	})
 	e.RunInstancesBehavior.Reset()
+	e.resetReplaceRootVolumeTasks()
+	if e.Snapshots != nil {
+		e.Snapshots.Reset()
+	}
 }
 
 // validateLaunchTemplateSpecification requires an ID and a pinned version, never a name, $Latest or $Default

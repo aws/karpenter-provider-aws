@@ -26,6 +26,7 @@ import (
 
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/amifamily"
@@ -42,18 +43,21 @@ const (
 	NodeClassDrift           cloudprovider.DriftReason = "NodeClassDrift"
 )
 
-func (c *CloudProvider) isNodeClassDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftReason, error) {
+// isNodeClassDrifted returns why a node running imageID is drifted. imageID is status.imageID unless a root volume
+// replacement changed the image first.
+func (c *CloudProvider) isNodeClassDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, imageID string) (cloudprovider.DriftReason, error) {
 	// First check if the node class is statically drifted to save on API calls.
 	if drifted := c.areStaticFieldsDrifted(nodeClaim, nodeClass); drifted != "" {
 		return drifted, nil
 	}
-	amiDrifted, err := c.isAMIDrifted(ctx, nodeClaim, nodeClass)
-	if err != nil {
-		return "", fmt.Errorf("calculating ami drift, %w", err)
+	amiDrifted, _, err := c.isAMIDrifted(ctx, nodeClaim, nodeClass, imageID)
+	if err != nil || amiDrifted != "" {
+		return amiDrifted, err
 	}
-	if amiDrifted != "" {
-		return amiDrifted, nil
-	}
+	return c.isInstanceDrifted(ctx, nodeClaim, nodeClass)
+}
+
+func (c *CloudProvider) isInstanceDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftReason, error) {
 	instance, err := c.getInstance(ctx, nodeClaim.Status.ProviderID)
 	if err != nil {
 		return "", err
@@ -82,24 +86,46 @@ func (c *CloudProvider) isNodeClassDrifted(ctx context.Context, nodeClaim *karpv
 	return drifted, nil
 }
 
-func (c *CloudProvider) isAMIDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (cloudprovider.DriftReason, error) {
+// isAMIDrifted also returns the AMI a new node of the instance type would launch with, or nil when none is compatible.
+func (c *CloudProvider) isAMIDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, imageID string) (cloudprovider.DriftReason, *v1.AMI, error) {
+	target, err := c.targetAMI(ctx, nodeClaim, nodeClass)
+	if err != nil {
+		return "", nil, fmt.Errorf("calculating ami drift, %w", err)
+	}
+	// Should never happen as ImageID is resolved when setting Launched status condition
+	if imageID == "" {
+		return "", nil, fmt.Errorf("calculating ami drift, no ami ID found in nodeClaim status")
+	}
+	if target == nil || target.ID != imageID {
+		return AMIDrift, target, nil
+	}
+	return "", target, nil
+}
+
+// targetAMI returns the status.amis entry a new node of this NodeClaim's instance type would launch with, or nil if
+// none is compatible.
+func (c *CloudProvider) targetAMI(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass) (*v1.AMI, error) {
 	instanceTypeName := nodeClaim.Labels[corev1.LabelInstanceTypeStable]
 	nodeInstanceType, err := c.instanceTypeProvider.Get(ctx, nodeClass, ec2types.InstanceType(instanceTypeName))
 	if err != nil {
-		return "", serrors.Wrap(fmt.Errorf("getting node instance type, %w", err), "instance-type", instanceTypeName)
+		return nil, serrors.Wrap(fmt.Errorf("getting node instance type, %w", err), "instance-type", instanceTypeName)
 	}
 	if len(nodeClass.Status.AMIs) == 0 {
-		return "", fmt.Errorf("no amis exist given constraints")
-	}
-	// Should never happen as ImageID is resolved when setting Launched status condition
-	if nodeClaim.Status.ImageID == "" {
-		return "", fmt.Errorf("no ami ID found in nodeClaim status")
+		return nil, fmt.Errorf("no amis exist given constraints")
 	}
 	mappedAMIs := amifamily.MapToInstanceTypes([]*cloudprovider.InstanceType{nodeInstanceType}, nodeClass.Status.AMIs)
-	if !lo.Contains(lo.Keys(mappedAMIs), nodeClaim.Status.ImageID) {
-		return AMIDrift, nil
+	// MapToInstanceTypes assigns each instance type to its first compatible AMI, so this maps to at most one.
+	if len(mappedAMIs) != 1 {
+		return nil, nil
 	}
-	return "", nil
+	id := lo.Keys(mappedAMIs)[0]
+	ami, ok := lo.Find(nodeClass.Status.AMIs, func(ami v1.AMI) bool {
+		return ami.ID == id && nodeInstanceType.Requirements.Compatible(scheduling.NewNodeSelectorRequirements(ami.Requirements...)) == nil
+	})
+	if !ok {
+		return nil, nil
+	}
+	return &ami, nil
 }
 
 // Checks if the security groups are drifted, by comparing the subnet returned from the subnetProvider

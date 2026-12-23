@@ -108,6 +108,9 @@ func NewController(
 		validation:              validation,
 		reconcilers: []reconcile.TypedReconciler[*v1.EC2NodeClass]{
 			NewAMIReconciler(clk, amiProvider),
+			// Must run right after the AMI reconciler, which rebuilds status.amis.
+			NewInPlaceUpgradeReconciler(clk, recorder, amiProvider, ec2api),
+			NewInPlaceUpgradeAuthorizationReconciler(clk, ec2api, validationCache),
 			NewCapacityReservationReconciler(clk, capacityReservationProvider),
 			NewPlacementGroupReconciler(clk, placementGroupProvider),
 			NewSubnetReconciler(clk, subnetProvider),

@@ -29,6 +29,7 @@ type FeatureGates struct {
 	DRANVIDIAGPU              *bool
 	DRAEFA                    *bool
 	ReservedCapacityMigration *bool
+	ReplaceRootVolume         *bool
 }
 
 type OptionsFields struct {
@@ -78,6 +79,7 @@ func Options(overrides ...OptionsFields) *options.Options {
 			DRANVIDIAGPU:              lo.FromPtrOr(opts.FeatureGates.DRANVIDIAGPU, false),
 			DRAEFA:                    lo.FromPtrOr(opts.FeatureGates.DRAEFA, false),
 			ReservedCapacityMigration: lo.FromPtrOr(opts.FeatureGates.ReservedCapacityMigration, false),
+			ReplaceRootVolume:         lo.FromPtrOr(opts.FeatureGates.ReplaceRootVolume, false),
 		},
 	}
 }

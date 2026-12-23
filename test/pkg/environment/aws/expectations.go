@@ -1169,6 +1169,50 @@ func (env *Environment) detachRolePolicies(roleName string) error {
 	return nil
 }
 
+// ExpectTestSecurityGroupCreated creates an empty security group in the cluster's VPC and returns its ID. It has no
+// karpenter.sh/discovery tag, so only a NodeClass that selects it by ID uses it. It is deleted on cleanup.
+func (env *Environment) ExpectTestSecurityGroupCreated(name string) string {
+	GinkgoHelper()
+	cluster, err := env.EKSAPI.DescribeCluster(env.Context, &eks.DescribeClusterInput{Name: aws.String(env.ClusterName)})
+	Expect(err).ToNot(HaveOccurred())
+	out, err := env.EC2API.CreateSecurityGroup(env.Context, &ec2.CreateSecurityGroupInput{
+		GroupName:   aws.String(name),
+		Description: aws.String("End-to-end test security group, deleted after the test"),
+		VpcId:       cluster.Cluster.ResourcesVpcConfig.VpcId,
+		TagSpecifications: []ec2types.TagSpecification{{
+			ResourceType: ec2types.ResourceTypeSecurityGroup,
+			Tags: []ec2types.Tag{
+				{Key: aws.String(coretest.DiscoveryLabel), Value: aws.String(env.ClusterName)},
+				{Key: aws.String("creation-date"), Value: aws.String(time.Now().Format(time.RFC3339))},
+			},
+		}},
+	})
+	Expect(err).ToNot(HaveOccurred())
+	DeferCleanup(func() {
+		// ENIs of terminated instances can hold the group for a little while after the nodes are gone, and the VPC CNI
+		// can leave an ENI it attached to a terminated instance available, so those are deleted too
+		Eventually(func(g Gomega) {
+			enis, err := env.EC2API.DescribeNetworkInterfaces(env.Context, &ec2.DescribeNetworkInterfacesInput{Filters: []ec2types.Filter{
+				{Name: aws.String("group-id"), Values: []string{aws.ToString(out.GroupId)}},
+				{Name: aws.String("status"), Values: []string{string(ec2types.NetworkInterfaceStatusAvailable)}},
+			}})
+			g.Expect(err).ToNot(HaveOccurred())
+			for _, eni := range enis.NetworkInterfaces {
+				if strings.HasPrefix(aws.ToString(eni.Description), "aws-K8S-") {
+					_, err = env.EC2API.DeleteNetworkInterface(env.Context, &ec2.DeleteNetworkInterfaceInput{NetworkInterfaceId: eni.NetworkInterfaceId})
+					g.Expect(awserrors.IgnoreNotFound(err)).ToNot(HaveOccurred())
+				}
+			}
+			_, err = env.EC2API.DeleteSecurityGroup(env.Context, &ec2.DeleteSecurityGroupInput{GroupId: out.GroupId})
+			if apiErr, ok := lo.ErrorsAs[smithy.APIError](err); ok && apiErr.ErrorCode() == "InvalidGroup.NotFound" {
+				return
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+		}).WithTimeout(5 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+	})
+	return aws.ToString(out.GroupId)
+}
+
 func (env *Environment) ExpectSecurityGroupDeleted(groupID *string) {
 	GinkgoHelper()
 	By("deleting security group created for test")

@@ -59,6 +59,11 @@ const (
 	ProtectedProfilesTTL = 1 * time.Hour
 	// OverlayPricedTypesTTL is the duration for checking overlays
 	OverlayPricedTypesTTL = 5 * time.Minute
+	// RootVolumeTasksTTL is how long an instance's replace root volume tasks stay cached after they were last written
+	// when none is unfinished. An instance with an unfinished task expires after DefaultTTL instead.
+	RootVolumeTasksTTL = time.Hour
+	// RootVolumeDescribeDeniedTTL is how long replace root volume tasks aren't described after a describe was denied
+	RootVolumeDescribeDeniedTTL = 5 * time.Minute
 )
 
 const (

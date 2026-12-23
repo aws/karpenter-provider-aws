@@ -278,6 +278,10 @@ settings:
     # Setting this to true will enable Karpenter to manage pod-deletion-cost annotations on ReplicaSet pods on its nodes,
     # so that ReplicaSet scale-down prefers to remove pods from nodes Karpenter wants to consolidate.
     podDeletionCostManagement: false
+    # -- inPlaceDrift is ALPHA and is disabled by default.
+    # Setting this to true lets disruption resolve drift in place when the cloud provider supports it, such as with the
+    # replaceRootVolume AWS feature gate.
+    inPlaceDrift: false
   # -- AWS-specific Feature Gate configuration values.
   awsFeatureGates:
     # -- nodeClassCEL is ALPHA and is disabled by default.
@@ -302,3 +306,7 @@ settings:
     # into a capacity reservation their EC2NodeClass selects, without replacing them. The move can't be undone.
     # Requires the ec2:ModifyInstanceCapacityReservationAttributes permission.
     reservedCapacityMigration: false
+    # -- replaceRootVolume is ALPHA and is disabled by default. It has no effect without the inPlaceDrift feature gate.
+    # Setting this to true lets EC2NodeClasses with amiDriftAction ReplaceRootVolume replace a drifted node's root
+    # volume in place instead of the node.
+    replaceRootVolume: false

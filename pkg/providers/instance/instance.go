@@ -91,6 +91,7 @@ type Provider interface {
 	// ModifyCapacityReservationTarget re-targets a running instance at a capacity reservation in place.
 	ModifyCapacityReservationTarget(context.Context, string, string) error
 	CreateTags(context.Context, string, map[string]string) error
+	IsZonalShifted(context.Context, *Instance) bool
 }
 
 type options struct {
@@ -336,7 +337,7 @@ func (p *DefaultProvider) Reboot(ctx context.Context, id string, operationID str
 		return err
 	}
 	// Avoid rebooting instances during zonal shift
-	if out.ZoneID != "" && p.zonalshiftProvider.IsZonalShifted(ctx, out.ZoneID) {
+	if p.IsZonalShifted(ctx, out) {
 		return fmt.Errorf("instance %s is in zonally shifted availability zone %s (%s), skipping reboot", id, out.Zone, out.ZoneID)
 	}
 	if _, err := p.ec2api.RebootInstances(ctx, &ec2.RebootInstancesInput{
@@ -373,6 +374,10 @@ func (p *DefaultProvider) ModifyCapacityReservationTarget(ctx context.Context, i
 		return fmt.Errorf("modifying instance capacity reservation attributes, %w", err)
 	}
 	return nil
+}
+
+func (p *DefaultProvider) IsZonalShifted(ctx context.Context, i *Instance) bool {
+	return i.ZoneID != "" && p.zonalshiftProvider.IsZonalShifted(ctx, i.ZoneID)
 }
 
 func (p *DefaultProvider) CreateTags(ctx context.Context, id string, tags map[string]string) error {

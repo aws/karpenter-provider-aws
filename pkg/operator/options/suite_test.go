@@ -23,6 +23,7 @@ import (
 
 	"github.com/samber/lo"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
+	coretest "sigs.k8s.io/karpenter/pkg/test"
 
 	"github.com/aws/karpenter-provider-aws/pkg/operator/options"
 	"github.com/aws/karpenter-provider-aws/pkg/test"
@@ -157,6 +158,7 @@ var _ = Describe("Options", func() {
 			Expect(opts.FeatureGates.DRAEFA).To(BeFalse())
 			Expect(opts.FeatureGates.RebootForRepair).To(BeFalse())
 			Expect(opts.FeatureGates.ReservedCapacityMigration).To(BeFalse())
+			Expect(opts.FeatureGates.ReplaceRootVolume).To(BeFalse())
 		})
 		It("should enable ReservedCapacityMigration from the CLI flag", func() {
 			err := opts.Parse(fs, "--cluster-name", "test-cluster", "--aws-feature-gates", "ReservedCapacityMigration=true")
@@ -167,6 +169,12 @@ var _ = Describe("Options", func() {
 			err := opts.Parse(fs, "--cluster-name", "test-cluster", "--aws-feature-gates", "RebootForRepair=true")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(opts.FeatureGates.RebootForRepair).To(BeTrue())
+		})
+		It("should enable ReplaceRootVolume from the CLI flag", func() {
+			err := opts.Parse(fs, "--cluster-name", "test-cluster", "--aws-feature-gates", "ReplaceRootVolume=true")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(opts.FeatureGates.ReplaceRootVolume).To(BeTrue())
+			Expect(opts.FeatureGates.RebootForRepair).To(BeFalse())
 		})
 		DescribeTable("should set the DRA driver gates independently",
 			func(gates string, nvidia, efa bool) {
@@ -211,6 +219,19 @@ var _ = Describe("Options", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(opts.FeatureGates.NodeClassCEL).To(BeTrue())
 		})
+		DescribeTable("should enable root volume replacement only with both ReplaceRootVolume and the core InPlaceDrift feature gate",
+			func(replaceRootVolume, inPlaceDrift, want bool) {
+				awsOpts := test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{ReplaceRootVolume: lo.ToPtr(replaceRootVolume)}})
+				gateCtx := coreoptions.ToContext(options.ToContext(ctx, awsOpts), coretest.Options(coretest.OptionsFields{FeatureGates: coretest.FeatureGates{InPlaceDrift: lo.ToPtr(inPlaceDrift)}}))
+				Expect(options.ReplaceRootVolumeEnabled(gateCtx)).To(Equal(want))
+				// The AWS option keeps the flag's value.
+				Expect(options.FromContext(gateCtx).FeatureGates.ReplaceRootVolume).To(Equal(replaceRootVolume))
+			},
+			Entry("both enabled", true, true, true),
+			Entry("InPlaceDrift disabled", true, false, false),
+			Entry("ReplaceRootVolume disabled", false, true, false),
+			Entry("both disabled", false, false, false),
+		)
 	})
 
 	Context("Validation", func() {

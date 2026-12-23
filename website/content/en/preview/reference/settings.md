@@ -13,7 +13,7 @@ Karpenter surfaces environment variables and CLI parameters to allow you to conf
 | Environment Variable | CLI Flag | Description |
 |--|--|--|
 | AMI_REFRESH_INTERVAL | \-\-ami-refresh-interval | How often Karpenter refreshes AMI data from EC2. Increasing this value will reduce the number of DescribeImages API calls at the cost of increased staleness in AMI discovery and drift detection. Must be at least 1m. (default = 1m0s)|
-| AWS_FEATURE_GATES | \-\-aws-feature-gates | Optional AWS-specific features can be enabled / disabled using feature gates. Current options are: NodeClassCEL, DRANVIDIAGPU, DRAEFA, RebootForRepair, ReservedCapacityMigration. (default = NodeClassCEL=false,DRANVIDIAGPU=false,DRAEFA=false,RebootForRepair=false,ReservedCapacityMigration=false)|
+| AWS_FEATURE_GATES | \-\-aws-feature-gates | Optional AWS-specific features can be enabled / disabled using feature gates. Current options are: NodeClassCEL, DRANVIDIAGPU, DRAEFA, RebootForRepair, ReservedCapacityMigration, ReplaceRootVolume. (default = NodeClassCEL=false,DRANVIDIAGPU=false,DRAEFA=false,RebootForRepair=false,ReservedCapacityMigration=false,ReplaceRootVolume=false)|
 | AWS_SDK_DEBUG_LOG | \-\-aws-sdk-debug-log | If true, then log AWS SDK requests, responses and retries, including bodies, under the aws-sdk logger. Credential headers are redacted, but bodies can contain sensitive data such as user data and the cluster CA bundle. Intended for troubleshooting only.|
 | BATCH_IDLE_DURATION | \-\-batch-idle-duration | The maximum amount of time with no new pending pods that if exceeded ends the current batching window. If pods arrive faster than this time, the batching window will be extended up to the maxDuration. If they arrive slower, the pods will be batched separately. (default = 1s)|
 | BATCH_MAX_DURATION | \-\-batch-max-duration | The maximum length of a batch window. The longer this is, the more pods we can consider for provisioning at one time which usually results in fewer but larger nodes. (default = 10s)|
@@ -28,7 +28,7 @@ Karpenter surfaces environment variables and CLI parameters to allow you to conf
 | EKS_CONTROL_PLANE | \-\-eks-control-plane | Marking this true means that your cluster is running with an EKS control plane and Karpenter should attempt to discover cluster details from the DescribeCluster API |
 | ENABLE_PROFILING | \-\-enable-profiling | Enable the profiling on the metric endpoint|
 | ENABLE_ZONAL_SHIFT | \-\-enable-zonal-shift | If true, then enable zonal shifting feature.|
-| FEATURE_GATES | \-\-feature-gates | Optional features can be enabled / disabled using feature gates. Current options are: NodeRepair, ReservedCapacity, SpotToSpotConsolidation, NodeOverlay, StaticCapacity, CapacityBuffer, TerminateFirstDrift, TerminateFirstRepair, PodDeletionCostManagement, and PredictionEnabled. (default = NodeRepair=false,ReservedCapacity=true,SpotToSpotConsolidation=false,NodeOverlay=false,StaticCapacity=false,CapacityBuffer=false,TerminateFirstDrift=false,TerminateFirstRepair=false,PodDeletionCostManagement=false,PredictionEnabled=false)|
+| FEATURE_GATES | \-\-feature-gates | Optional features can be enabled / disabled using feature gates. Current options are: NodeRepair, ReservedCapacity, SpotToSpotConsolidation, NodeOverlay, StaticCapacity, CapacityBuffer, TerminateFirstDrift, TerminateFirstRepair, PodDeletionCostManagement, PredictionEnabled, NodePoolDriftBackoff, and InPlaceDrift. (default = NodeRepair=false,ReservedCapacity=true,SpotToSpotConsolidation=false,NodeOverlay=false,StaticCapacity=false,CapacityBuffer=false,TerminateFirstDrift=false,TerminateFirstRepair=false,PodDeletionCostManagement=false,PredictionEnabled=false,NodePoolDriftBackoff=false,InPlaceDrift=false)|
 | HEALTH_PROBE_PORT | \-\-health-probe-port | The port the health probe endpoint binds to for reporting controller health (default = 8081)|
 | IGNORE_DRA_REQUESTS | \-\-ignore-dra-requests | When set, Karpenter will ignore pods' DRA requests during scheduling simulations. NOTE: This flag will be removed once formal DRA support is GA in Karpenter.|
 | INTERRUPTION_QUEUE | \-\-interruption-queue | Interruption queue is the name of the SQS queue used for processing interruption events from EC2. Interruption handling is disabled if not specified. Enabling interruption handling may require additional permissions on the controller service account. Additional permissions are outlined in the docs.|
@@ -74,6 +74,7 @@ Karpenter uses [feature gates](https://kubernetes.io/docs/reference/command-line
 | TerminateFirstRepair    | false   | Alpha  | v1.15.x |         |
 | PodDeletionCostManagement | false | Alpha  | v1.15.x |         |
 | PredictionEnabled       | false   | Alpha  | v1.16.x |         |
+| InPlaceDrift            | false   | Alpha  | v1.16.x |         |
 
 {{% alert title="Note" color="primary" %}}
 In v1, drift has been promoted to stable and the feature gate removed. Users can continue to control drift by using disruption budgets by reason.
@@ -112,6 +113,7 @@ Some features are specific to the AWS provider and are configured separately fro
 | DRAEFA       | false   | Alpha | v1.15.x  |       |
 | RebootForRepair | false | Alpha | v1.15.x  |       |
 | ReservedCapacityMigration | false | Alpha | v1.16.x  |       |
+| ReplaceRootVolume | false | Alpha | v1.16.x |       |
 
 `NodeClassCEL` enables [CEL expression support in `spec.kubelet`]({{<ref "../concepts/nodeclasses#dynamic-kubelet-configuration-via-expressions" >}}), allowing `maxPods`, `kubeReserved`, and `systemReserved` to be configured as per-instance-type expressions.
 
@@ -120,6 +122,8 @@ Some features are specific to the AWS provider and are configured separately fro
 `RebootForRepair` makes [Node Auto Repair]({{<ref "../concepts/disruption#node-auto-repair" >}}) reboot a node in place for reboot-clearable GPU faults instead of replacing it. It has no effect without the `NodeRepair` feature gate. When it's disabled, those faults are replaced on the same toleration and termination grace period. Enabling it requires the `ec2:RebootInstances` permission on the controller role.
 
 `ReservedCapacityMigration` moves running on-demand nodes, and nodes whose capacity reservation expired or was cancelled, into a capacity reservation their EC2NodeClass selects, without replacing them. See [Migrating Running Nodes into Capacity Reservations]({{<ref "../tasks/odcrs#migrating-running-nodes-into-capacity-reservations" >}}). It has no effect without the `ReservedCapacity` feature gate. Enabling it requires the `ec2:ModifyInstanceCapacityReservationAttributes` permission on the controller role.
+
+`ReplaceRootVolume` lets EC2NodeClasses with [`amiDriftAction: ReplaceRootVolume`]({{<ref "../concepts/nodeclasses#specamidriftaction" >}}) resolve AMI drift by replacing a node's root volume in place instead of replacing the node. It has no effect without the `InPlaceDrift` feature gate, which lets disruption resolve drift in place, so enable both: `--aws-feature-gates ReplaceRootVolume=true` and `--feature-gates InPlaceDrift=true` (Helm: `settings.awsFeatureGates.replaceRootVolume` and `settings.featureGates.inPlaceDrift`). Unless both are enabled, `amiDriftAction: ReplaceRootVolume` has no effect and drifted nodes are replaced. Enabling it requires the `ec2:CreateReplaceRootVolumeTask`, `ec2:DescribeReplaceRootVolumeTasks` and `ec2:DescribeSnapshots` permissions, and `ec2:CreateTags` on replace root volume tasks and the replacement root volumes, on the controller role.
 
 ### Batching Parameters
 

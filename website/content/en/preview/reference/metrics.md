@@ -118,7 +118,7 @@ Number of unhealthy nodeclaims disrupted in total by node repair. Labeled by the
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: ALPHA
 - Dimensions:
-  - `condition` — The node status condition type that triggered node repair disruption.
+  - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
   - `nodepool` — The name of the NodePool that owns the resource.
   - `capacity_type` — The capacity type of the instance.
     - `on-demand` — On-demand capacity.
@@ -350,24 +350,68 @@ Node system daemon overhead are the resources reserved for system overhead, the 
   - `managed`
   - `resource_type` — The Kubernetes resource type, e.g. `cpu`, `memory`, `pods`.
 
+### `karpenter_nodes_repair_past_due_time_seconds`
+How long a node has been past due on repair, or 0 while it isn't. Every node that Karpenter manages in a NodePool reports a value. Not reported when node repair is off, with --legacy-node-repair, or before cluster state first syncs. A node's deadline is 15 minutes after the first of its repair policies becomes eligible. If its NodeClaim or any policy eligible at that time sets a termination grace period, the shortest one is added. A node becomes past due once its deadline has passed. It stays past due while any repair policy is eligible, even if the condition that set its deadline recovers. Nodes with the do-not-repair annotation report 0, and so do nodes that repair is rebooting with a time limit on the drain. With no such limit, a rebooting node becomes past due once its deadline has passed and the reboot has run for 15 minutes. The condition and blocked_reason labels are empty while the node isn't past due.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `node_name` — The name of the node.
+  - `phase` — The node's lifecycle phase, e.g. `Pending`, `Running`.
+  - `managed`
+  - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
+  - `blocked_reason` — Why node repair hasn't finished with a past-due node. Values other than `replacing`, `rebooting` and `deleting` are as of the last time repair ran.
+    - `blocking-pods` — The node has pods that block eviction, such as pods with the do-not-disrupt annotation or pods whose PodDisruptionBudget allows no disruptions right now. Neither its NodeClaim nor its eligible repair policies set a termination grace period.
+    - `breaker` — Repair is paused for the NodePool because more than 20% of its nodes, rounded up, have a condition that matches a repair policy. A node counts even while it is initializing, and even before the policy is eligible.
+    - `budget` — The NodePool's disruption budgets allow no more Unhealthy disruptions right now, because a budget that applies to Unhealthy is zero or used up, or any of its budgets is misconfigured.
+    - `no-replacement` — Repair can't launch a replacement or terminate the node first. Some pods, on this node or another node being deleted, can't be scheduled elsewhere. Or the node's static NodePool is at its node limit or its capacity reservations are full.
+    - `waiting-on-initialization` — Some of the node's pods would move to a node that is still initializing, so repair waits for it. A long wait means the other node is stuck initializing.
+    - `replacing` — A disruption, usually repair's, will delete the node once its replacement, if any, has initialized. If that fails or takes too long, repair checks the node again.
+    - `rebooting` — Repair is rebooting the node with no time limit on the drain, since neither its NodeClaim nor its eligible repair policies set a termination grace period. The reboot can wait forever on a pod that can't be evicted.
+    - `deleting` — The node is being deleted for any reason, including a failed reboot.
+    - `unknown` — Repair gave no reason for the node the last time it ran. For example, it acted on another node first, hit an error, or skipped the node for a reason it doesn't report.
+
+### `karpenter_nodes_repair_past_due_duration_seconds`
+How long a node was past due on repair, as karpenter_nodes_repair_past_due_time_seconds defines it. Labeled by the nodepool and condition the node last had while past due. Recorded each time a node stops being past due: it is gone, it recovers, repair starts a reboot with a time limit on the drain, a reboot succeeds, or repair stops acting on it, such as for the do-not-repair annotation. A node that stops being past due while Karpenter is down isn't recorded. Not recorded when node repair is off, with --legacy-node-repair, or before cluster state first syncs.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `nodepool` — The name of the NodePool that owns the resource.
+  - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
+
 ### `karpenter_nodes_reboots_total`
-Number of node reboots carried out by Karpenter, labeled by terminal result (succeeded, provider_error, recovery_timeout).
+Number of node reboots carried out by Karpenter, labeled by terminal result (succeeded, provider_error, recovery_timeout) and the disruption reason that committed the reboot.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: BETA
 - Dimensions:
   - `result`
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_reboot_recovery_duration_seconds`
-Time from issuing a reboot until the node proved a new boot and rejoined (bootID changed + Ready). Recorded on successful reboots only.
+Time from issuing a reboot until the node proved a new boot and rejoined (bootID changed + Ready), labeled by the disruption reason that committed the reboot. Recorded on successful reboots only.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
+- Dimensions:
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_reboot_duration_seconds`
-Duration of the full reboot action from request to terminal outcome, labeled by result.
+Duration of the full reboot action from request to terminal outcome, labeled by result and the disruption reason that committed the reboot.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
 - Dimensions:
   - `result`
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_lifetime_duration_seconds`
 The lifetime duration of the nodes since creation.
@@ -964,7 +1008,7 @@ Number of disruption decisions performed by nodepool. Labeled by nodepool name, 
     - `empty` — Consolidation that removes empty nodes.
 
 ### `karpenter_voluntary_disruption_decision_evaluation_duration_seconds`
-Duration of the disruption decision evaluation process in seconds. Labeled by method and consolidation type.
+Duration of the disruption decision evaluation process in seconds. Labeled by reason and consolidation type.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
 - Dimensions:
@@ -979,7 +1023,7 @@ Duration of the disruption decision evaluation process in seconds. Labeled by me
     - `empty` — Consolidation that removes empty nodes.
 
 ### `karpenter_voluntary_disruption_consolidation_timeouts_total`
-Number of times the Consolidation algorithm has reached a timeout. Labeled by consolidation type.
+Number of times the Consolidation algorithm has reached a timeout. Labeled by consolidation type and which timeout was hit.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: BETA
 - Dimensions:
@@ -987,6 +1031,9 @@ Number of times the Consolidation algorithm has reached a timeout. Labeled by co
     - `multi` — Consolidation that considers removing multiple nodes at once.
     - `single` — Consolidation that considers removing a single node.
     - `empty` — Consolidation that removes empty nodes.
+  - `timeout_scope` — Which timeout the consolidation algorithm hit.
+    - `candidate_loop` — The algorithm's overall wall-clock budget was exhausted between candidates, so the remaining candidates were not evaluated.
+    - `scheduling_simulation` — A single candidate's scheduling simulation hit its own deadline before finishing, so that candidate was not evaluated.
 
 ## Scheduler Metrics
 
@@ -994,8 +1041,6 @@ Number of times the Consolidation algorithm has reached a timeout. Labeled by co
 The number of unschedulable Pods.
 - Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
 - Stability Level: ALPHA
-- Dimensions:
-  - `controller` — The name of the controller that emitted the metric.
 
 ### `karpenter_scheduler_unfinished_work_seconds`
 How many seconds of work has been done that is in progress and hasn't been observed by scheduling_duration_seconds.
@@ -1128,6 +1173,26 @@ Current count of nodes in cluster state
 
 ## Cloudprovider Metrics
 
+### `karpenter_cloudprovider_root_volume_replacement_tasks_total`
+Number of replace root volume tasks Karpenter created whose outcome is known, dimensioned by outcome. A task that fails after detaching the root volume is counted when EC2 reports it failing-detached.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: ALPHA
+- Dimensions:
+  - `outcome` — The outcome of the replace root volume task. See https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceRootVolumeTask.html.
+    - `succeeded` — The replacement root volume is attached and the instance is available.
+    - `failed` — The task failed and the original root volume is still attached.
+    - `failed_detached` — The task failed after detaching the root volume: it is failing-detached or failed-detached.
+
+### `karpenter_cloudprovider_root_volume_replacement_task_duration_seconds`
+Time from a replace root volume task's start to its completion as reported by EC2, dimensioned by outcome.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `outcome` — The outcome of the replace root volume task. See https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceRootVolumeTask.html.
+    - `succeeded` — The replacement root volume is attached and the instance is available.
+    - `failed` — The task failed and the original root volume is still attached.
+    - `failed_detached` — The task failed after detaching the root volume: it is failing-detached or failed-detached.
+
 ### `karpenter_cloudprovider_instance_type_offering_price_estimate`
 Instance type offering estimated hourly price used when making informed decisions on node cost calculation, based on instance type, capacity type, and zone.
 - Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
@@ -1193,7 +1258,7 @@ Total number of errors returned from CloudProvider calls.
 - Stability Level: BETA
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
-  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.
+  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `GetDriftStatus`.
   - `provider` — The name of the cloud provider implementation.
   - `error` — The category of error returned by the CloudProvider call.
     - `NodeClaimNotFoundError` — The NodeClaim's backing instance was not found.
@@ -1208,7 +1273,7 @@ Duration of cloud provider method calls. Labeled by the controller, method name 
 - Stability Level: BETA
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
-  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.
+  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `GetDriftStatus`.
   - `provider` — The name of the cloud provider implementation.
 
 ## Cloudprovider Batcher Metrics
