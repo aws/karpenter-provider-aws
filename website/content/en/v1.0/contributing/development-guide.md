@@ -12,7 +12,7 @@ The following tools are required for contributing to the Karpenter project.
 
 | Package                                                            | Version  | Install                                        |
 | ------------------------------------------------------------------ | -------- | ---------------------------------------------- |
-| [go](https://golang.org/dl/)                                       | v1.19+   | [Instructions](https://golang.org/doc/install) |
+| [go](https://golang.org/dl/)                                       | See [go.mod](https://github.com/aws/karpenter-provider-aws/blob/main/go.mod) | [Instructions](https://golang.org/doc/install) |
 | [kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl/) |          | `brew install kubectl`                         |
 | [helm](https://helm.sh/docs/intro/install/)                        |          | `brew install helm`                            |
 | Other tools                                                        |          | `make toolchain`                               |
@@ -97,7 +97,8 @@ Then you can build your image using the previous steps.
 ### Testing
 
 ```bash
-make test       # E2E correctness tests
+make test                            # Unit tests (uses the envtest binaries installed by `make toolchain`)
+TEST_SUITE=Integration make e2etests # E2E tests against the cluster in your ~/.kube/config
 ```
 
 ### Change Log Level
