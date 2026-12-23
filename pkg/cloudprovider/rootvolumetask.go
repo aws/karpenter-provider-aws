@@ -22,23 +22,23 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 )
 
-// RootVolumeTaskMatters reports whether the NodeClaim's latest Karpenter task can still change its drift. Only a drift reboot
-// creates a task. After the reboot a drifted NodeClaim still needs it: a failed swap replaces the node instead of
-// swapping again, and a succeeded one counts as the node's image until status.imageID catches up. Disruption only acts
-// on drifted NodeClaims, so it always sees the task.
+// RootVolumeTaskMatters reports whether the NodeClaim's latest Karpenter task can still change its drift. Only a drift
+// reboot creates a task. After the reboot a drifted NodeClaim still needs it: a failed swap replaces the node instead
+// of swapping again, and a succeeded one holds drift until status.imageID records its image. Disruption only acts on
+// drifted NodeClaims, so it always sees the task.
 func RootVolumeTaskMatters(nodeClaim *karpv1.NodeClaim) bool {
 	rebooting := nodeClaim.StatusConditions().Get(karpv1.ConditionTypeRebooting)
 	return rebooting != nil && (rebooting.IsTrue() || nodeClaim.StatusConditions().Get(karpv1.ConditionTypeDrifted).IsTrue())
 }
 
-// RootVolumeTaskStuckTimeout is how long Karpenter waits on an unfinished task once the reboot that created it ended. A swap finishes
-// in minutes and EC2 fails a task that detached the root volume in about 30 minutes, so a task still unfinished this
-// long after the node came back isn't expected to finish.
+// RootVolumeTaskStuckTimeout is how long Karpenter waits on an unfinished task once the NodeClaim's latest reboot
+// ended. A swap finishes in minutes and EC2 fails a task that detached the root volume in about 30 minutes, so a task
+// still unfinished this long after the node came back isn't expected to finish.
 const RootVolumeTaskStuckTimeout = 2 * time.Hour
 
-// RootVolumeTaskStuck reports whether the task is still unfinished RootVolumeTaskStuckTimeout after the NodeClaim's reboot ended. The clock starts
-// when the reboot ended because EC2 may not report a task's start time. While the NodeClaim is rebooting, the reboot
-// lifecycle's deadlines bound the wait instead.
+// RootVolumeTaskStuck reports whether the task is still unfinished RootVolumeTaskStuckTimeout after the NodeClaim's
+// latest reboot ended. The clock starts when the reboot ended because EC2 may not report a task's start time. While the
+// NodeClaim is rebooting, the reboot lifecycle's deadlines bound the wait instead.
 func RootVolumeTaskStuck(nodeClaim *karpv1.NodeClaim, task *rootvolume.Task, now time.Time) bool {
 	if task == nil || task.Terminal() {
 		return false

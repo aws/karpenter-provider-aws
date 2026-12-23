@@ -217,18 +217,16 @@ func (p *DefaultProvider) Get(ctx context.Context, instanceID string, opts ...Op
 }
 
 func (p *DefaultProvider) SnapshotsReadable(ctx context.Context, snapshotIDs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	misses := p.cachedSnapshots(lo.Uniq(snapshotIDs), out)
+	if len(misses) == 0 {
+		return out, nil
+	}
+	// Only misses take the lock, so cache hits never wait on another check's describe. Checking the cache again under
+	// the lock lets concurrent checks of the same snapshots make one call.
 	p.snapshotMu.Lock()
 	defer p.snapshotMu.Unlock()
-	out := map[string]bool{}
-	var misses []string
-	for _, id := range lo.Uniq(snapshotIDs) {
-		if v, ok := p.snapshotCache.Get(id); ok {
-			out[id] = v.(bool)
-			continue
-		}
-		misses = append(misses, id)
-	}
-	if len(misses) == 0 {
+	if misses = p.cachedSnapshots(misses, out); len(misses) == 0 {
 		return out, nil
 	}
 	found, err := p.describeSnapshots(ctx, misses)
@@ -240,6 +238,19 @@ func (p *DefaultProvider) SnapshotsReadable(ctx context.Context, snapshotIDs []s
 		p.snapshotCache.SetDefault(id, found[id])
 	}
 	return out, nil
+}
+
+// cachedSnapshots adds the cached results among snapshotIDs to out and returns the IDs it has no result for.
+func (p *DefaultProvider) cachedSnapshots(snapshotIDs []string, out map[string]bool) []string {
+	var misses []string
+	for _, id := range snapshotIDs {
+		if v, ok := p.snapshotCache.Get(id); ok {
+			out[id] = v.(bool)
+			continue
+		}
+		misses = append(misses, id)
+	}
+	return misses
 }
 
 // describeSnapshots returns the snapshots among snapshotIDs the account can create a volume from. Without owner or

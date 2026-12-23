@@ -245,15 +245,22 @@ var _ = Describe("Controller", func() {
 		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
 		Expect(fakeRecorder.Events).ToNot(Receive())
-		// Past the timeout the task is stuck, so polling stops with a warning
+		// Past the timeout the task is stuck, so polling slows down with a warning
 		fakeClock.Step(time.Second)
 		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
-		Expect(result.RequeueAfter).To(BeZero())
+		Expect(result.RequeueAfter).To(Equal(rootvolume.StuckPollInterval))
 		Expect(fakeRecorder.Events).To(Receive(And(ContainSubstring("Warning RootVolumeReplacementStuck"), ContainSubstring(id))))
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Status.ImageID).To(Equal(launchImageID))
 
+		// The slow poll still records a swap that finishes late, after drift cleared and outside the window
 		fakeEC2API.SetReplaceRootVolumeTaskState(id, ec2types.ReplaceRootVolumeTaskStateSucceeded)
-		fakeClock.Step(rootvolume.PollInterval)
+		fakeClock.Step(rootvolume.ImageIDWindow)
+		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
+		stored := nodeClaim.DeepCopy()
+		Expect(nodeClaim.StatusConditions().Clear(karpv1.ConditionTypeDrifted)).To(Succeed())
+		Expect(env.Client.Status().Patch(ctx, nodeClaim, client.MergeFrom(stored))).To(Succeed())
+		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
+		Expect(rootvolume.InScope(nodeClaim, fakeClock.Now())).To(BeFalse())
 		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(BeZero())
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Status.ImageID).To(Equal(targetImageID))
@@ -264,7 +271,7 @@ var _ = Describe("Controller", func() {
 		Expect(result.RequeueAfter).To(BeZero())
 		Expect(fakeEC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(calls))
 	})
-	DescribeTable("should stop requeueing every unfinished task state once it is stuck after the reboot ended",
+	DescribeTable("should slow requeueing every unfinished task state once it is stuck after the reboot ended",
 		func(state ec2types.ReplaceRootVolumeTaskState) {
 			apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now().Add(-awscloudprovider.RootVolumeTaskStuckTimeout+time.Minute), drifted)
 			putTask(targetImageID, token, state)
@@ -272,7 +279,7 @@ var _ = Describe("Controller", func() {
 			Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
 			fakeClock.Step(time.Minute)
 			result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
-			Expect(result.RequeueAfter).To(BeZero())
+			Expect(result.RequeueAfter).To(Equal(rootvolume.StuckPollInterval))
 			Expect(fakeRecorder.Events).To(Receive(ContainSubstring("Warning RootVolumeReplacementStuck")))
 		},
 		Entry("pending", ec2types.ReplaceRootVolumeTaskStatePending),
@@ -309,12 +316,10 @@ var _ = Describe("Controller", func() {
 		ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Status.ImageID).To(Equal(targetImageID))
 	})
-	It("should not read the task of a NodeClaim that isn't drifted and whose reboot ended before the window", func() {
+	It("should leave out a NodeClaim that isn't drifted and whose reboot ended before the window", func() {
 		apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now().Add(-rootvolume.ImageIDWindow))
-		putTask(targetImageID, token, ec2types.ReplaceRootVolumeTaskStateSucceeded)
-		calls := fakeEC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()
-		ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
-		Expect(fakeEC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(calls))
+		Expect(rootvolume.InScope(nodeClaim, fakeClock.Now())).To(BeFalse())
+		Expect(rootvolume.InScope(nodeClaim, fakeClock.Now().Add(-time.Second))).To(BeTrue())
 	})
 	It("should patch only status.imageID", func() {
 		apply(conditionTrue, karpv1.RebootReasonIssued, fakeClock.Now())

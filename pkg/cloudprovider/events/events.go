@@ -100,7 +100,7 @@ func NodeClaimRootVolumeReplacementStuck(nodeClaim *karpv1.NodeClaim, taskID str
 		InvolvedObject: nodeClaim,
 		Type:           corev1.EventTypeWarning,
 		Reason:         "RootVolumeReplacementStuck",
-		Message:        fmt.Sprintf("Replace root volume task %s is still %s long after the reboot ended, treating it as failed", taskID, state),
+		Message:        fmt.Sprintf("Replace root volume task %s is still %s long after the reboot ended, treating it as failed; if the node is replaced, its original root volume may be left behind", taskID, state),
 		DedupeValues:   []string{string(nodeClaim.UID), taskID},
 	}
 }

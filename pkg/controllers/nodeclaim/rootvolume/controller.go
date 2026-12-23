@@ -47,6 +47,10 @@ import (
 
 const PollInterval = 10 * time.Second
 
+// StuckPollInterval is how often a task is read once it is stuck. The node no longer waits on it, so slow reads only
+// record the image of a swap that finishes late.
+const StuckPollInterval = 15 * time.Minute
+
 // ImageIDWindow is how long after a reboot ends its task is still read, so status.imageID is set from a swap that
 // finished after the node rejoined. Drift reading the task can clear the Drifted condition before that. It matches the
 // task cache's expiration, so the window's reads come from the entry the reboot left.
@@ -54,8 +58,8 @@ const ImageIDWindow = awscache.RootVolumeTasksTTL
 
 // Controller sets status.imageID from Karpenter's replace root volume task, since a swap changes the image without a
 // relaunch. It also fails a reboot as soon as its task is failing-detached, about 30 minutes before EC2 fails it,
-// because the instance is unreachable from then on. It stops polling a task that is still unfinished
-// awscloudprovider.RootVolumeTaskStuckTimeout after the reboot ended.
+// because the instance is unreachable from then on. It polls a task that is still unfinished
+// awscloudprovider.RootVolumeTaskStuckTimeout after the reboot ended only every StuckPollInterval.
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
@@ -76,8 +80,10 @@ func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudPr
 
 func (c *Controller) Reconcile(ctx context.Context, nodeClaim *karpv1.NodeClaim) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, "nodeclaim.rootvolume")
-	// Requeues bypass the predicate, so check again
-	if !InScope(nodeClaim, c.clk.Now()) {
+	// Requeues bypass the predicate and only come from this controller's own polls, so they only need a NodeClaim that
+	// still has an instance and has rebooted. A stuck task is polled past ImageIDWindow, since drift can clear the
+	// Drifted condition from a swap that finishes late before status.imageID records it.
+	if !polled(nodeClaim) {
 		return reconcile.Result{}, nil
 	}
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("Node", klog.KRef("", nodeClaim.Status.NodeName), "provider-id", nodeClaim.Status.ProviderID))
@@ -99,11 +105,11 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *karpv1.NodeClaim)
 		return reconcile.Result{}, c.failReboot(ctx, nodeClaim, task)
 	}
 	if awscloudprovider.RootVolumeTaskStuck(nodeClaim, task, c.clk.Now()) {
-		// Drift treats the task as failed, so a still drifted node is replaced instead of held. A later NodeClaim event
-		// reads the task again, in case it finishes after all.
+		// Drift treats the task as failed, so a still drifted node is replaced instead of held. Keep reading the task
+		// slowly while the node lives, so a swap that finishes after all still has its image recorded.
 		c.recorder.Publish(cloudproviderevents.NodeClaimRootVolumeReplacementStuck(nodeClaim, task.ID, string(task.State)))
 		log.FromContext(ctx).WithValues("task-id", task.ID, "task-state", task.State, "image-id", task.ImageID).Info("stopped waiting on a replace root volume task that hasn't finished since the reboot ended")
-		return reconcile.Result{}, nil
+		return reconcile.Result{RequeueAfter: StuckPollInterval}, nil
 	}
 	if !task.Terminal() {
 		return reconcile.Result{RequeueAfter: PollInterval}, nil
@@ -171,6 +177,12 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 			MaxConcurrentReconciles: 10,
 		}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
+}
+
+// polled reports whether a requeued NodeClaim can still have a task to read.
+func polled(nc *karpv1.NodeClaim) bool {
+	return nc.DeletionTimestamp.IsZero() && nc.Status.ProviderID != "" && nc.StatusConditions().Get(karpv1.ConditionTypeLaunched).IsTrue() &&
+		nc.StatusConditions().Get(karpv1.ConditionTypeRebooting) != nil
 }
 
 // InScope includes any reboot that ended within ImageIDWindow, since the reboot lifecycle doesn't record which kind of
