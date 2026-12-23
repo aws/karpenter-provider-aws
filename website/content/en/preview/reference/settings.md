@@ -112,6 +112,7 @@ Some features are specific to the AWS provider and are configured separately fro
 | DRAEFA       | false   | Alpha | v1.15.x  |       |
 | RebootForRepair | false | Alpha | v1.15.x  |       |
 | ReservedCapacityMigration | false | Alpha | v1.16.x  |       |
+| RebootForDrift | false | Alpha | v1.16.x  |       |
 
 `NodeClassCEL` enables [CEL expression support in `spec.kubelet`]({{<ref "../concepts/nodeclasses#dynamic-kubelet-configuration-via-expressions" >}}), allowing `maxPods`, `kubeReserved`, and `systemReserved` to be configured as per-instance-type expressions.
 
@@ -120,6 +121,8 @@ Some features are specific to the AWS provider and are configured separately fro
 `RebootForRepair` makes [Node Auto Repair]({{<ref "../concepts/disruption#node-auto-repair" >}}) reboot a node in place for reboot-clearable GPU faults instead of replacing it. It has no effect without the `NodeRepair` feature gate. When it's disabled, those faults are replaced on the same toleration and termination grace period. Enabling it requires the `ec2:RebootInstances` permission on the controller role.
 
 `ReservedCapacityMigration` moves running on-demand nodes, and nodes whose capacity reservation expired or was cancelled, into a capacity reservation their EC2NodeClass selects, without replacing them. See [Migrating Running Nodes into Capacity Reservations]({{<ref "../tasks/odcrs#migrating-running-nodes-into-capacity-reservations" >}}). It has no effect without the `ReservedCapacity` feature gate. Enabling it requires the `ec2:ModifyInstanceCapacityReservationAttributes` permission on the controller role.
+
+`RebootForDrift` lets EC2NodeClasses with [`amiDriftPolicy: ReplaceRootVolume`]({{<ref "../concepts/nodeclasses#specamidriftpolicy" >}}) resolve AMI drift by replacing the root volume of the running instance instead of replacing the node. When it's disabled, `amiDriftPolicy` is ignored and AMI drift replaces nodes. Enabling it requires the [root volume replacement permissions]({{<ref "./cloudformation#allowscopedreplacerootvolume" >}}) on the controller role.
 
 ### Batching Parameters
 

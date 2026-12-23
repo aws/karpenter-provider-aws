@@ -302,3 +302,7 @@ settings:
     # into a capacity reservation their EC2NodeClass selects, without replacing them. The move can't be undone.
     # Requires the ec2:ModifyInstanceCapacityReservationAttributes permission.
     reservedCapacityMigration: false
+    # -- rebootForDrift is ALPHA and is disabled by default.
+    # Setting this to true lets EC2NodeClasses with amiDriftPolicy ReplaceRootVolume resolve AMI drift by replacing the
+    # root volume of the running instance instead of replacing the node. Requires the root volume replacement permissions.
+    rebootForDrift: false
