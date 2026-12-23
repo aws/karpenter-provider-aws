@@ -69,8 +69,8 @@ func (b *ReplaceRootVolumeTaskBehavior) DenyDescribeReplaceRootVolumeTasks(denie
 }
 
 // DenyReplaceRootVolumeTask makes CreateReplaceRootVolumeTask, dry run or not, fail with UnauthorizedOperation naming
-// action, as EC2 does when the role lacks ec2:CreateReplaceRootVolumeTask or ec2:CreateTags for the task's tags. An
-// empty action allows the call again.
+// action, as EC2 does when the role lacks ec2:CreateReplaceRootVolumeTask or ec2:CreateTags for the task's or new root
+// volume's tags. An empty action allows the call again.
 func (b *ReplaceRootVolumeTaskBehavior) DenyReplaceRootVolumeTask(action string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -205,7 +205,6 @@ Resources:
               "Effect": "Allow",
               "Resource": [
                 "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*",
-                "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*",
                 "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
               ],
               "Action": "ec2:CreateReplaceRootVolumeTask"

@@ -282,7 +282,7 @@ func UnauthorizedReason(action string) string {
 
 func UnauthorizedMessage(action string) string {
 	if action == "ec2:CreateTags" {
-		return "Controller isn't authorized to call ec2:CreateTags to tag the task on create (ec2:CreateAction CreateReplaceRootVolumeTask)"
+		return "Controller isn't authorized to call ec2:CreateTags to tag the task or its new root volume on create (ec2:CreateAction CreateReplaceRootVolumeTask)"
 	}
 	return fmt.Sprintf("Controller isn't authorized to call %s", action)
 }

@@ -405,7 +405,7 @@ var _ = Describe("Replace", func() {
 		Entry("CreateReplaceRootVolumeTask", "ec2:CreateReplaceRootVolumeTask", "CreateReplaceRootVolumeTaskUnauthorized",
 			"Controller isn't authorized to call ec2:CreateReplaceRootVolumeTask"),
 		Entry("CreateTags on create", "ec2:CreateTags", "CreateTagsUnauthorized",
-			"Controller isn't authorized to call ec2:CreateTags to tag the task on create (ec2:CreateAction CreateReplaceRootVolumeTask)"),
+			"Controller isn't authorized to call ec2:CreateTags to tag the task or its new root volume on create (ec2:CreateAction CreateReplaceRootVolumeTask)"),
 	)
 	It("should name the create when EC2's denial names no action", func() {
 		fakeEC2API.CreateReplaceRootVolumeTaskBehavior.Error.Set(&smithy.GenericAPIError{Code: "UnauthorizedOperation", Message: "nope"})
