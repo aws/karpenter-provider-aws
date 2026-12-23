@@ -16,7 +16,9 @@ package v1_test
 
 import (
 	"dario.cat/mergo"
+	"github.com/mitchellh/hashstructure/v2"
 	"github.com/samber/lo"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
 
@@ -115,6 +117,32 @@ var _ = Describe("Hash", func() {
 		Entry("Modified SubnetSelector", staticHash, v1.EC2NodeClass{Spec: v1.EC2NodeClassSpec{SubnetSelectorTerms: []v1.SubnetSelectorTerm{{Tags: map[string]string{"subnet-test-key": "subnet-test-value"}}}}}),
 		Entry("Modified SecurityGroupSelector", staticHash, v1.EC2NodeClass{Spec: v1.EC2NodeClassSpec{SecurityGroupSelectorTerms: []v1.SecurityGroupSelectorTerm{{Tags: map[string]string{"security-group-test-key": "security-group-test-value"}}}}}),
 	)
+	It("should not change the hash or need a hash version bump when amiDriftAction is flipped", func() {
+		// Because amiDriftAction is ignored, NodeClaims launched before it was set keep matching and no hash version
+		// bump is needed.
+		before := nodeClass.Hash(testCABundle)
+		for _, action := range []*v1.AMIDriftAction{lo.ToPtr(v1.AMIDriftActionReplaceNode), lo.ToPtr(v1.AMIDriftActionReplaceRootVolume), lo.ToPtr(v1.AMIDriftAction("")), nil} {
+			nodeClass.Spec.AMIDriftAction = action
+			Expect(nodeClass.Hash(testCABundle)).To(Equal(before))
+		}
+		Expect(v1.EC2NodeClassHashVersion).To(Equal("v6"))
+	})
+	It("should not hash status.amis[].inPlaceUpgrade", func() {
+		amis := []v1.AMI{{ID: "ami-1", Name: "ami-1", Requirements: []corev1.NodeSelectorRequirement{{Key: corev1.LabelArchStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"amd64"}}}}}
+		hash := func() uint64 {
+			return lo.Must(hashstructure.Hash(amis, hashstructure.FormatV2, &hashstructure.HashOptions{SlicesAsSets: true}))
+		}
+		base := hash()
+		amis[0].InPlaceUpgrade = &v1.InPlaceUpgrade{Supported: true}
+		Expect(hash()).To(Equal(base))
+		amis[0].InPlaceUpgrade = &v1.InPlaceUpgrade{Supported: false, Reason: v1.InPlaceUpgradeReasonSnapshotNotReadable}
+		Expect(hash()).To(Equal(base))
+		amis[0].InPlaceUpgrade = &v1.InPlaceUpgrade{Reason: v1.InPlaceUpgradeReasonUnknown, Message: "describing the AMI failed"}
+		Expect(hash()).To(Equal(base))
+		// Sanity check that the hash still sees the fields it should.
+		amis[0].ID = "ami-2"
+		Expect(hash()).ToNot(Equal(base))
+	})
 	It("should match static hash when updating blockDeviceMapping volumeSize", func() {
 		nodeClass.Spec.BlockDeviceMappings[0].EBS.VolumeSize = aws.String("10G")
 		Expect(nodeClass.Hash(testCABundle)).To(Equal("10372902467896351912"))

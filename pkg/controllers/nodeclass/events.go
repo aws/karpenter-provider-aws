@@ -16,6 +16,7 @@ package nodeclass
 
 import (
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -32,5 +33,16 @@ func WaitingOnNodeClaimTerminationEvent(nodeClass *v1.EC2NodeClass, names []stri
 		Reason:         "WaitingOnNodeClaimTermination",
 		Message:        fmt.Sprintf("Waiting on NodeClaim termination for %s", utils.PrettySlice(names, 5)),
 		DedupeValues:   []string{string(nodeClass.UID)},
+	}
+}
+
+func InPlaceUpgradeInactiveEvent(nodeClass *v1.EC2NodeClass) events.Event {
+	return events.Event{
+		InvolvedObject: nodeClass,
+		Type:           corev1.EventTypeWarning,
+		Reason:         "InPlaceUpgradeInactive",
+		Message:        "amiDriftAction ReplaceRootVolume has no effect unless both the ReplaceRootVolume AWS feature gate and the InPlaceDrift feature gate are enabled, so drifted nodes are replaced",
+		DedupeValues:   []string{string(nodeClass.UID)},
+		DedupeTimeout:  time.Hour,
 	}
 }

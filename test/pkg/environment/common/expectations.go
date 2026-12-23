@@ -958,6 +958,30 @@ func (env *Environment) EventuallyExpectDrifted(nodeClaims ...*karpv1.NodeClaim)
 	}).Should(Succeed())
 }
 
+// EventuallyExpectEvent waits for an event with the reason on the object, whose message contains every substring, and
+// returns it. Events are matched by the object's kind and name, and by its UID when set, so an event on an earlier
+// object of the same name doesn't count. Events on cluster-scoped objects such as NodeClaims and EC2NodeClasses are
+// recorded in the default namespace, so every namespace is searched.
+func (env *Environment) EventuallyExpectEvent(obj client.Object, reason string, messageSubstrings ...string) corev1.Event {
+	GinkgoHelper()
+	gvk := lo.Must(apiutil.GVKForObject(obj, env.Client.Scheme()))
+	By(fmt.Sprintf("waiting for a %s event on %s %s", reason, gvk.Kind, obj.GetName()))
+	var event corev1.Event
+	Eventually(func(g Gomega) {
+		events := &corev1.EventList{}
+		g.Expect(env.Client.List(env, events, client.MatchingFields{"involvedObject.kind": gvk.Kind})).To(Succeed())
+		found, ok := lo.Find(events.Items, func(e corev1.Event) bool {
+			return e.InvolvedObject.Name == obj.GetName() &&
+				(obj.GetUID() == "" || e.InvolvedObject.UID == obj.GetUID()) &&
+				e.Reason == reason &&
+				lo.EveryBy(messageSubstrings, func(s string) bool { return strings.Contains(e.Message, s) })
+		})
+		g.Expect(ok).To(BeTrue(), "no %s event on %s %s with a message containing %q", reason, gvk.Kind, obj.GetName(), messageSubstrings)
+		event = found
+	}).Should(Succeed())
+	return event
+}
+
 func (env *Environment) ConsistentlyExpectNodeClaimsNotDrifted(duration time.Duration, nodeClaims ...*karpv1.NodeClaim) {
 	GinkgoHelper()
 	nodeClaimNames := lo.Map(nodeClaims, func(nc *karpv1.NodeClaim, _ int) string { return nc.Name })

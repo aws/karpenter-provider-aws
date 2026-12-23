@@ -21,6 +21,7 @@ on:
           - Consolidation
           - Interruption
           - Drift
+          - RootVolume
           - Expiration
           - Chaos
           - IPv6
@@ -188,15 +189,21 @@ jobs:
           kubectl delete ec2nodeclass --all
           kubectl delete deployment --all
 
+          # PR comment runs (/karpenter snapshot and friends) skip specs labeled slow; scheduled, push and dispatched runs keep them
+          E2E_TEST_FLAGS=""
+          if [[ "${{ github.event_name }}" == 'workflow_run' ]]; then
+            E2E_TEST_FLAGS="--ginkgo.label-filter=!slow"
+          fi
+
           if [[ "$SOURCE" == 'aws' ]]; then
-            TEST_SUITE="$SUITE" ENABLE_METRICS=$ENABLE_METRICS METRICS_REGION=${{ vars.TIMESTREAM_REGION }} GIT_REF="$(git rev-parse HEAD)" \
+            E2E_TEST_FLAGS="$E2E_TEST_FLAGS" TEST_SUITE="$SUITE" ENABLE_METRICS=$ENABLE_METRICS METRICS_REGION=${{ vars.TIMESTREAM_REGION }} GIT_REF="$(git rev-parse HEAD)" \
               CLUSTER_NAME="${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }}" CLUSTER_ENDPOINT="$(aws eks describe-cluster --name ${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }} --query "cluster.endpoint" --output text)" \
               INTERRUPTION_QUEUE="${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }}" make e2etests
           elif [[ "$SOURCE" == 'upstream' ]]; then
             FOCUS="$SUITE" GIT_REF="$(git rev-parse HEAD)" \
               CLUSTER_NAME="${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }}" make upstream-e2etests
           elif [[ "$SOURCE" == 'all' ]]; then
-            TEST_SUITE="$SUITE" ENABLE_METRICS=$ENABLE_METRICS METRICS_REGION=${{ vars.TIMESTREAM_REGION }} GIT_REF="$(git rev-parse HEAD)" \
+            E2E_TEST_FLAGS="$E2E_TEST_FLAGS" TEST_SUITE="$SUITE" ENABLE_METRICS=$ENABLE_METRICS METRICS_REGION=${{ vars.TIMESTREAM_REGION }} GIT_REF="$(git rev-parse HEAD)" \
               CLUSTER_NAME="${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }}" CLUSTER_ENDPOINT="$(aws eks describe-cluster --name ${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }} --query "cluster.endpoint" --output text)" \
               INTERRUPTION_QUEUE="${{ steps.generate-cluster-name.outputs.CLUSTER_NAME }}" make e2etests
             FOCUS="$SUITE" GIT_REF="$(git rev-parse HEAD)" \

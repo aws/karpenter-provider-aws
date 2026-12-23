@@ -110,7 +110,7 @@ var _ = BeforeSuite(func() {
 	fakeClock = clock.NewFakeClock(time.Now())
 	recorder = events.NewRecorder(&record.FakeRecorder{})
 	cloudProvider = cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, recorder,
-		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr("test-ca-bundle"))
+		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr("test-ca-bundle"), awsEnv.RootVolumeProvider)
 	cluster = state.NewCluster(fakeClock, env.Client, cloudProvider)
 	prov = provisioning.NewProvisioner(env.Client, recorder, cloudProvider, cluster, fakeClock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), prediction.NewStore(env.Client))
 })
@@ -119,6 +119,11 @@ var _ = AfterSuite(func() {
 	stop()
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
 })
+
+func driftReason(ctx context.Context, nodeClaim *karpv1.NodeClaim) (corecloudprovider.DriftReason, error) {
+	s, err := cloudProvider.GetDriftStatus(ctx, nodeClaim)
+	return s.Reason, err
+}
 
 var _ = BeforeEach(func() {
 	ctx = coreoptions.ToContext(ctx, coretest.Options(coretest.OptionsFields{FeatureGates: coretest.FeatureGates{ReservedCapacity: lo.ToPtr(true)}}))
@@ -349,7 +354,7 @@ var _ = Describe("CloudProvider", func() {
 			eventRecorder = coretest.NewEventRecorder()
 			provider = cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, eventRecorder, env.Client, awsEnv.AMIProvider,
 				awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
-				lo.ToPtr("test-ca-bundle"))
+				lo.ToPtr("test-ca-bundle"), awsEnv.RootVolumeProvider)
 		})
 		DescribeTable("should warn when a requirement uses a managed node group label",
 			func(key string, operator corev1.NodeSelectorOperator, hint string, values ...string) {
@@ -400,7 +405,7 @@ var _ = Describe("CloudProvider", func() {
 		newCloudProvider := func(opts ...cloudprovider.Option) *cloudprovider.CloudProvider {
 			return cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, recorder, env.Client, awsEnv.AMIProvider,
 				awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
-				lo.ToPtr("test-ca-bundle"), opts...)
+				lo.ToPtr("test-ca-bundle"), awsEnv.RootVolumeProvider, opts...)
 		}
 		It("should return the 1.14 repair policies with WithLegacyRepairPolicies", func() {
 			replace := func(conditionType corev1.NodeConditionType, status corev1.ConditionStatus, toleration time.Duration) corecloudprovider.RepairPolicy {
@@ -436,7 +441,7 @@ var _ = Describe("CloudProvider", func() {
 				}))
 				awsCloudProvider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, recorder, env.Client, awsEnv.AMIProvider,
 					awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
-					testCABundle, cloudprovider.WithLegacyRepairPolicies(legacyNodeRepair), cloudprovider.WithRebootForRepair(rebootForRepair))
+					testCABundle, awsEnv.RootVolumeProvider, cloudprovider.WithLegacyRepairPolicies(legacyNodeRepair), cloudprovider.WithRebootForRepair(rebootForRepair))
 				overlayUndecoratedCloudProvider := metrics.Decorate(awsCloudProvider)
 				startupCloudProvider := overlay.Decorate(overlayUndecoratedCloudProvider, env.Client, awsEnv.InstanceTypeStore)
 
@@ -463,7 +468,7 @@ var _ = Describe("CloudProvider", func() {
 		newMatcher := func(rebootForRepair bool) *health.RepairPolicyMatcher {
 			provider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, recorder, env.Client, awsEnv.AMIProvider,
 				awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
-				lo.ToPtr("test-ca-bundle"), cloudprovider.WithRebootForRepair(rebootForRepair))
+				lo.ToPtr("test-ca-bundle"), awsEnv.RootVolumeProvider, cloudprovider.WithRebootForRepair(rebootForRepair))
 			repairCtx := coreoptions.ToContext(ctx, coretest.Options(coretest.OptionsFields{FeatureGates: coretest.FeatureGates{NodeRepair: lo.ToPtr(true)}}))
 			m, err := health.NewRepairPolicyMatcher(repairCtx, provider)
 			Expect(err).ToNot(HaveOccurred())
@@ -491,7 +496,7 @@ var _ = Describe("CloudProvider", func() {
 			}
 		})
 		DescribeTable("should resolve AcceleratedHardwareReady by reason",
-			func(reason string, elapsed time.Duration, action corecloudprovider.RepairAction, terminationGracePeriod time.Duration, fallback bool) {
+			func(reason string, elapsed time.Duration, action corecloudprovider.DisruptionAction, terminationGracePeriod time.Duration, fallback bool) {
 				result := evaluate("AcceleratedHardwareReady", corev1.ConditionFalse, reason, elapsed)
 				Expect(result.Action).To(Equal(action))
 				if action == "" {
@@ -500,7 +505,7 @@ var _ = Describe("CloudProvider", func() {
 				Expect(lo.FromPtr(result.TerminationGracePeriod)).To(Equal(terminationGracePeriod))
 				Expect(result.Fallback).To(Equal(fallback))
 			},
-			Entry("reboot-clearable XID within toleration", "NvidiaXID48Error", 9*time.Minute, corecloudprovider.RepairAction(""), time.Duration(0), false),
+			Entry("reboot-clearable XID within toleration", "NvidiaXID48Error", 9*time.Minute, corecloudprovider.DisruptionAction(""), time.Duration(0), false),
 			Entry("reboot-clearable XID", "NvidiaXID48Error", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
 			Entry("reboot-clearable XID past the fallback toleration", "NvidiaXID158Error", 31*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
 			Entry("reboot-clearable XID119", "NvidiaXID119Error", 10*time.Minute, corecloudprovider.RebootNode, 5*time.Minute, false),
@@ -511,13 +516,13 @@ var _ = Describe("CloudProvider", func() {
 			Entry("fatal XID142", "NvidiaXID142Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
 			Entry("fatal XID151", "NvidiaXID151Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
 			Entry("well-known XID without a family", "NvidiaXID13Error", 10*time.Minute, corecloudprovider.ReplaceNode, 10*time.Minute, true),
-			Entry("non-XID GPU fault within toleration", "NvidiaDoubleBitError", 9*time.Minute, corecloudprovider.RepairAction(""), time.Duration(0), false),
+			Entry("non-XID GPU fault within toleration", "NvidiaDoubleBitError", 9*time.Minute, corecloudprovider.DisruptionAction(""), time.Duration(0), false),
 			Entry("non-XID GPU fault", "NvidiaDoubleBitError", 10*time.Minute, corecloudprovider.ReplaceNode, 10*time.Minute, true),
-			Entry("DCGM fault", "DCGMDiagnosticFailure", 24*365*time.Hour, corecloudprovider.RepairAction(""), time.Duration(0), false),
+			Entry("DCGM fault", "DCGMDiagnosticFailure", 24*365*time.Hour, corecloudprovider.DisruptionAction(""), time.Duration(0), false),
 			Entry("DCGM fault naming a fatal XID", "DCGMXID79Error", 10*time.Minute, corecloudprovider.ReplaceNode, 5*time.Minute, false),
 		)
 		DescribeTable("should resolve AcceleratedHardwareReady=Unknown by reason",
-			func(reason string, action corecloudprovider.RepairAction, fallback bool) {
+			func(reason string, action corecloudprovider.DisruptionAction, fallback bool) {
 				Expect(evaluate("AcceleratedHardwareReady", corev1.ConditionUnknown, reason, 9*time.Minute).Action).To(BeEmpty())
 				result := evaluate("AcceleratedHardwareReady", corev1.ConditionUnknown, reason, 10*time.Minute)
 				Expect(result.Action).To(Equal(action))
@@ -528,7 +533,7 @@ var _ = Describe("CloudProvider", func() {
 			Entry("Fabric Manager not started", "FabricManagerNotStarted", corecloudprovider.RebootNode, false),
 			Entry("fatal XID", "NvidiaXID79Error", corecloudprovider.ReplaceNode, false),
 			Entry("non-XID GPU fault", "NvidiaDoubleBitError", corecloudprovider.ReplaceNode, true),
-			Entry("DCGM fault", "DCGMDiagnosticFailure", corecloudprovider.RepairAction(""), false),
+			Entry("DCGM fault", "DCGMDiagnosticFailure", corecloudprovider.DisruptionAction(""), false),
 		)
 		It("should replace reboot-clearable XIDs on the same timing without RebootForRepair", func() {
 			matcher = newMatcher(false)
@@ -586,7 +591,7 @@ var _ = Describe("CloudProvider", func() {
 			id := aws.ToString(instance.InstanceId)
 			awsEnv.EC2API.Instances.Store(id, instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(id)
-			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).To(Succeed())
+			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", karpv1.DisruptionReasonUnhealthy)).To(Succeed())
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Len()).To(Equal(1))
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Pop().InstanceIds).To(ConsistOf(id))
 		})
@@ -595,7 +600,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(aws.ToString(instance.InstanceId))
 			awsEnv.EC2API.RebootInstancesBehavior.Error.Set(fmt.Errorf("throttled"))
-			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", karpv1.DisruptionReasonUnhealthy)
 			Expect(err).To(HaveOccurred())
 			Expect(corecloudprovider.IsNodeRebootFailedError(err)).To(BeFalse())
 		})
@@ -604,11 +609,11 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(aws.ToString(instance.InstanceId))
 			awsEnv.EC2API.RebootInstancesBehavior.Error.Set(&smithy.GenericAPIError{Code: "UnauthorizedOperation"})
-			Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1"))).To(BeTrue())
+			Expect(corecloudprovider.IsNodeRebootFailedError(cloudProvider.Reboot(ctx, nodeClaim, "op-1", karpv1.DisruptionReasonUnhealthy))).To(BeTrue())
 		})
 		It("should return NodeClaimNotFound without rebooting when the instance is gone", func() {
 			nodeClaim.Status.ProviderID = fake.ProviderID(fake.InstanceID())
-			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", karpv1.DisruptionReasonUnhealthy)
 			Expect(corecloudprovider.IsNodeClaimNotFoundError(err)).To(BeTrue())
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Len()).To(Equal(0))
 		})
@@ -617,12 +622,12 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), instance)
 			nodeClaim.Status.ProviderID = fake.ProviderID(aws.ToString(instance.InstanceId))
 			awsEnv.EC2API.RebootInstancesBehavior.Error.Set(&smithy.GenericAPIError{Code: "InvalidInstanceID.NotFound"})
-			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1")
+			err := cloudProvider.Reboot(ctx, nodeClaim, "op-1", karpv1.DisruptionReasonUnhealthy)
 			Expect(corecloudprovider.IsNodeClaimNotFoundError(err)).To(BeTrue())
 		})
 		It("should return an error for an unparseable provider id", func() {
 			nodeClaim.Status.ProviderID = "not-a-valid-provider-id"
-			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1")).ToNot(Succeed())
+			Expect(cloudProvider.Reboot(ctx, nodeClaim, "op-1", karpv1.DisruptionReasonUnhealthy)).ToNot(Succeed())
 			Expect(awsEnv.EC2API.RebootInstancesBehavior.CalledWithInput.Len()).To(Equal(0))
 		})
 	})
@@ -1374,19 +1379,19 @@ var _ = Describe("CloudProvider", func() {
 		})
 		It("should not fail if NodeClass does not exist", func() {
 			ExpectDeleted(ctx, env.Client, nodeClass)
-			drifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			drifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(drifted).To(BeEmpty())
 		})
 		It("should not fail if NodePool does not exist", func() {
 			ExpectDeleted(ctx, env.Client, nodePool)
-			drifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			drifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(drifted).To(BeEmpty())
 		})
 		It("should return drifted if the AMI is not valid", func() {
 			nodeClaim.Status.ImageID = fake.ImageID()
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.AMIDrift))
 		})
@@ -1403,7 +1408,7 @@ var _ = Describe("CloudProvider", func() {
 				v1.AnnotationEC2NodeClassHash: "abcdefghijkl",
 			})
 			ExpectApplied(ctx, env.Client, nodeClass)
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.NodeClassDrift))
 		})
@@ -1412,7 +1417,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
 				Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
 			})
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.SubnetDrift))
 		})
@@ -1420,11 +1425,11 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.SubnetCache.Flush()
 			nodeClass.Status.Subnets = []v1.Subnet{}
 			ExpectApplied(ctx, env.Client, nodeClass)
-			_, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			_, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 		})
 		It("should not return drifted if the NodeClaim is valid", func() {
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(BeEmpty())
 		})
@@ -1433,7 +1438,7 @@ var _ = Describe("CloudProvider", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 			// Instance is a reference to what we return in the GetInstances call
 			instance.SecurityGroups = []ec2types.GroupIdentifier{{GroupId: aws.String(fake.SecurityGroupID())}}
-			_, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			_, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 		})
 		It("should return drifted if the instance security groups doesn't match the discovered values", func() {
@@ -1442,7 +1447,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
 				Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
 			})
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.SecurityGroupDrift))
 		})
@@ -1452,7 +1457,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
 				Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{instance}}},
 			})
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.SecurityGroupDrift))
 		})
@@ -1468,7 +1473,7 @@ var _ = Describe("CloudProvider", func() {
 				},
 			}
 			ExpectApplied(ctx, env.Client, nodeClass)
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.SecurityGroupDrift))
 		})
@@ -1495,12 +1500,12 @@ var _ = Describe("CloudProvider", func() {
 			}
 			setReservationID("cr-foo")
 			ExpectApplied(ctx, env.Client, nodeClass)
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(corecloudprovider.DriftReason("")))
 			setReservationID("cr-bar")
 			awsEnv.InstanceCache.Flush()
-			isDrifted, err = cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err = driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.CapacityReservationDrift))
 		})
@@ -1527,7 +1532,7 @@ var _ = Describe("CloudProvider", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 
 			// Populate instance cache
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(corecloudprovider.DriftReason("")))
 
@@ -1540,23 +1545,23 @@ var _ = Describe("CloudProvider", func() {
 			out.Reservations[0].Instances[0].CapacityReservationSpecification = nil
 			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(out)
 
-			isDrifted, err = cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err = driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(corecloudprovider.DriftReason("")))
 		})
 		It("should not return drifted if the security groups match", func() {
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(BeEmpty())
 		})
 		It("should error if the NodeClaim doesn't have the instance-type label", func() {
 			delete(nodeClaim.Labels, corev1.LabelInstanceTypeStable)
-			_, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			_, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 		})
 		It("should error if the NodeClaim's instance type is unknown", func() {
 			nodeClaim.Labels[corev1.LabelInstanceTypeStable] = "unknown.large"
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 			Expect(isDrifted).To(BeEmpty())
 		})
@@ -1573,24 +1578,24 @@ var _ = Describe("CloudProvider", func() {
 
 			// An arm64 instance type running the arm64 AMI is not drifted
 			nodeClaim.Status.ImageID = armAMIID
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(BeEmpty())
 
 			// An arm64 instance type running the amd64 AMI is drifted
 			nodeClaim.Status.ImageID = amdAMIID
-			isDrifted, err = cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err = driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.AMIDrift))
 		})
 		It("should error if the NodeClaim doesn't have ImageID", func() {
 			nodeClaim.Status.ImageID = ""
-			_, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			_, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 		})
 		It("should error drift if NodeClaim doesn't have provider id", func() {
 			nodeClaim.Status = karpv1.NodeClaimStatus{}
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 			Expect(isDrifted).To(BeEmpty())
 		})
@@ -1598,7 +1603,7 @@ var _ = Describe("CloudProvider", func() {
 			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
 				Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{}}},
 			})
-			_, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			_, err := driftReason(ctx, nodeClaim)
 			Expect(err).To(HaveOccurred())
 		})
 		It("should return drifted if the AMI no longer matches the existing NodeClaims instance type", func() {
@@ -1614,7 +1619,7 @@ var _ = Describe("CloudProvider", func() {
 			}
 			nodeClaim.Status.ImageID = armAMIID
 			ExpectApplied(ctx, env.Client, nodeClass)
-			isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+			isDrifted, err := driftReason(ctx, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(isDrifted).To(Equal(cloudprovider.AMIDrift))
 		})
@@ -1700,7 +1705,7 @@ var _ = Describe("CloudProvider", func() {
 			DescribeTable("should return drifted if a statically drifted EC2NodeClass.Spec field is updated",
 				func(changes v1.EC2NodeClass) {
 					ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-					isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+					isDrifted, err := driftReason(ctx, nodeClaim)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(isDrifted).To(BeEmpty())
 
@@ -1708,7 +1713,7 @@ var _ = Describe("CloudProvider", func() {
 					nodeClass.Annotations = lo.Assign(nodeClass.Annotations, map[string]string{v1.AnnotationEC2NodeClassHash: nodeClass.Hash(testCABundle)})
 
 					ExpectApplied(ctx, env.Client, nodeClass)
-					isDrifted, err = cloudProvider.IsDrifted(ctx, nodeClaim)
+					isDrifted, err = driftReason(ctx, nodeClaim)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(isDrifted).To(Equal(cloudprovider.NodeClassDrift))
 				},
@@ -1737,14 +1742,14 @@ var _ = Describe("CloudProvider", func() {
 				nodeClass.Annotations = lo.Assign(nodeClass.Annotations, map[string]string{v1.AnnotationEC2NodeClassHash: nodeClass.Hash(testCABundle)})
 
 				ExpectApplied(ctx, env.Client, nodeClass)
-				isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+				isDrifted, err := driftReason(ctx, nodeClaim)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(isDrifted).To(Equal(cloudprovider.NodeClassDrift))
 			})
 			DescribeTable("should not return drifted if dynamic fields are updated",
 				func(changes v1.EC2NodeClass) {
 					ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-					isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+					isDrifted, err := driftReason(ctx, nodeClaim)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(isDrifted).To(BeEmpty())
 
@@ -1752,7 +1757,7 @@ var _ = Describe("CloudProvider", func() {
 					nodeClass.Annotations = lo.Assign(nodeClass.Annotations, map[string]string{v1.AnnotationEC2NodeClassHash: nodeClass.Hash(testCABundle)})
 
 					ExpectApplied(ctx, env.Client, nodeClass)
-					isDrifted, err = cloudProvider.IsDrifted(ctx, nodeClaim)
+					isDrifted, err = driftReason(ctx, nodeClaim)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(isDrifted).To(BeEmpty())
 				},
@@ -1771,7 +1776,7 @@ var _ = Describe("CloudProvider", func() {
 					"Test Key": "Test Value",
 				}
 				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-				isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+				isDrifted, err := driftReason(ctx, nodeClaim)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(isDrifted).To(BeEmpty())
 			})
@@ -1785,7 +1790,7 @@ var _ = Describe("CloudProvider", func() {
 					v1.AnnotationEC2NodeClassHashVersion: "test-hash-version-2",
 				}
 				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-				isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+				isDrifted, err := driftReason(ctx, nodeClaim)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(isDrifted).To(BeEmpty())
 			})
@@ -1802,7 +1807,7 @@ var _ = Describe("CloudProvider", func() {
 					"Test Key": "Test Value",
 				}
 				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-				isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+				isDrifted, err := driftReason(ctx, nodeClaim)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(isDrifted).To(BeEmpty())
 			})
@@ -1819,7 +1824,7 @@ var _ = Describe("CloudProvider", func() {
 					"Test Key": "Test Value",
 				}
 				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-				isDrifted, err := cloudProvider.IsDrifted(ctx, nodeClaim)
+				isDrifted, err := driftReason(ctx, nodeClaim)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(isDrifted).To(BeEmpty())
 			})
@@ -1861,7 +1866,7 @@ var _ = Describe("CloudProvider", func() {
 				{SubnetId: aws.String("test-subnet-2"), AvailabilityZone: aws.String("test-zone-1a"), AvailabilityZoneId: aws.String("tstz1-1a"), AvailableIpAddressCount: aws.Int32(100),
 					Tags: []ec2types.Tag{{Key: aws.String("Name"), Value: aws.String("test-subnet-2")}}},
 			}})
-			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
 			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 			pod := coretest.UnschedulablePod(coretest.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1a"}})
@@ -1878,7 +1883,7 @@ var _ = Describe("CloudProvider", func() {
 				{SubnetId: aws.String("test-subnet-2"), AvailabilityZone: aws.String("test-zone-1a"), AvailabilityZoneId: aws.String("tstz1-1a"), AvailableIpAddressCount: aws.Int32(11),
 					Tags: []ec2types.Tag{{Key: aws.String("Name"), Value: aws.String("test-subnet-2")}}},
 			}})
-			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
 				"maxPods": int32(1),
 			})
@@ -1927,7 +1932,7 @@ var _ = Describe("CloudProvider", func() {
 			})
 			nodeClass.Spec.SubnetSelectorTerms = []v1.SubnetSelectorTerm{{Tags: map[string]string{"Name": "test-subnet-1"}}}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			controller := nodeclass.NewController(awsEnv.Clock, env.Client, cloudProvider, recorder, fake.DefaultRegion, awsEnv.SubnetProvider, awsEnv.SecurityGroupProvider, awsEnv.AMIProvider, awsEnv.InstanceProfileProvider, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.EC2API, awsEnv.ValidationCache, awsEnv.RecreationCache, awsEnv.AMIResolver, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 			podSubnet1 := coretest.UnschedulablePod()
 			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, podSubnet1)

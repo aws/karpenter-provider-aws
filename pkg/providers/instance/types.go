@@ -52,6 +52,15 @@ type Instance struct {
 	Tenancy                    string
 	PartitionNumber            *int32
 	CapacityReservationState   CapacityReservationState
+	// BootMode is the boot mode the instance booted with (currentInstanceBootMode).
+	BootMode        ec2types.InstanceBootModeValues
+	EnaSupport      bool
+	SriovNetSupport string
+	// TpmSupport is set when NitroTPM is enabled on the instance.
+	TpmSupport   string
+	ProductCodes []string
+	// UsageOperation is the instance's billing code, such as RunInstances for Linux/UNIX.
+	UsageOperation string
 }
 
 // CapacityReservationState is the raw EC2 reservation state of an instance, used by in-place reservation migration.
@@ -105,6 +114,12 @@ func NewInstance(ctx context.Context, instance ec2types.Instance) *Instance {
 		Tenancy:                    tenancyFromInstance(instance),
 		PartitionNumber:            partitionNumberFromInstance(instance),
 		CapacityReservationState:   capacityReservationStateFromInstance(instance),
+		BootMode:                   instance.CurrentInstanceBootMode,
+		EnaSupport:                 lo.FromPtr(instance.EnaSupport),
+		SriovNetSupport:            lo.FromPtr(instance.SriovNetSupport),
+		TpmSupport:                 lo.FromPtr(instance.TpmSupport),
+		ProductCodes:               productCodesFromInstance(instance),
+		UsageOperation:             lo.FromPtr(instance.UsageOperation),
 	}
 }
 
@@ -120,6 +135,13 @@ func capacityReservationStateFromInstance(instance ec2types.Instance) CapacityRe
 		}
 	}
 	return state
+}
+
+func productCodesFromInstance(instance ec2types.Instance) []string {
+	if len(instance.ProductCodes) == 0 {
+		return nil
+	}
+	return lo.Map(instance.ProductCodes, func(pc ec2types.ProductCode, _ int) string { return lo.FromPtr(pc.ProductCodeId) })
 }
 
 func partitionNumberFromInstance(instance ec2types.Instance) *int32 {

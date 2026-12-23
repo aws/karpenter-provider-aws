@@ -426,6 +426,56 @@ var _ = Describe("AMIProvider", func() {
 			}))
 		})
 	})
+	It("should carry the attributes the in-place root volume checks read", func() {
+		nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{Tags: map[string]string{"*": "*"}}}
+		awsEnv.EC2API.DescribeImagesOutput.Set(&ec2.DescribeImagesOutput{Images: []ec2types.Image{{
+			Name:            aws.String(coretest.RandomName()),
+			ImageId:         aws.String("ami-123"),
+			CreationDate:    aws.String(time.Now().Format(time.RFC3339)),
+			Architecture:    "x86_64",
+			State:           ec2types.ImageStateAvailable,
+			Tags:            []ec2types.Tag{{Key: aws.String("rvr"), Value: aws.String("true")}},
+			BootMode:        ec2types.BootModeValuesUefi,
+			EnaSupport:      aws.Bool(true),
+			SriovNetSupport: aws.String("simple"),
+			TpmSupport:      ec2types.TpmSupportValuesV20,
+			ProductCodes:    []ec2types.ProductCode{{ProductCodeId: aws.String("abc")}},
+			RootDeviceName:  aws.String("/dev/xvda"),
+			BlockDeviceMappings: []ec2types.BlockDeviceMapping{
+				{DeviceName: aws.String("/dev/xvdb"), Ebs: &ec2types.EbsBlockDevice{SnapshotId: aws.String("snap-data")}},
+				{DeviceName: aws.String("/dev/xvda"), Ebs: &ec2types.EbsBlockDevice{SnapshotId: aws.String("snap-root")}},
+			},
+		}}})
+		amis, err := awsEnv.AMIProvider.List(ctx, nodeClass)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(amis).To(HaveLen(1))
+		Expect(amis[0]).To(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
+			"BootMode":        Equal(ec2types.BootModeValuesUefi),
+			"EnaSupport":      BeTrue(),
+			"SriovNetSupport": Equal("simple"),
+			"TpmSupport":      Equal(ec2types.TpmSupportValuesV20),
+			"HasProductCodes": BeTrue(),
+			"RootSnapshotID":  Equal("snap-root"),
+		}))
+	})
+	It("should get an AMI from the cached list without describing it by ID", func() {
+		nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{Tags: map[string]string{"*": "*"}}}
+		awsEnv.EC2API.DescribeImagesOutput.Set(&ec2.DescribeImagesOutput{Images: []ec2types.Image{{
+			Name:         aws.String(coretest.RandomName()),
+			ImageId:      aws.String("ami-123"),
+			CreationDate: aws.String(time.Now().Format(time.RFC3339)),
+			Architecture: "x86_64",
+			State:        ec2types.ImageStateAvailable,
+		}}})
+		_, err := awsEnv.AMIProvider.List(ctx, nodeClass)
+		Expect(err).ToNot(HaveOccurred())
+		awsEnv.EC2API.DescribeImagesOutput.Set(&ec2.DescribeImagesOutput{})
+		ami, err := awsEnv.AMIProvider.Get(ctx, nodeClass, "ami-123")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ami.AmiID).To(Equal("ami-123"))
+		_, err = awsEnv.AMIProvider.Get(ctx, nodeClass, "ami-456")
+		Expect(err).To(MatchError(ContainSubstring("ami ami-456 not found")))
+	})
 	Context("AMI List requirements", func() {
 		BeforeEach(func() {
 			// Set time using the injectable/fake clock to now
