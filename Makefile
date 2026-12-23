@@ -184,6 +184,7 @@ verify: tidy download ## Verify code. Includes dependencies, linting, formatting
 	cp pkg/apis/crds/* charts/karpenter-crd/templates
 	hack/mutation/crd_annotations.sh
 	hack/github/dependabot.sh
+	hack/validation/chart-reuse-values.sh
 	# Regenerate the reference pages that are derived purely from source (no AWS credentials needed), so a
 	# change that adds/changes a metric or annotation (including a sigs.k8s.io/karpenter bump) fails presubmit
 	# instead of the post-merge DryRunGen drift check.
