@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -84,6 +85,96 @@ func (env *Environment) GetPreviousPatchAMI(amiFamily string) (previous, target 
 	Expect(ok).To(BeTrue(), "no AMI version older than %s (%s) under SSM path %s", versions[start].name, target, ssmPath)
 	By(fmt.Sprintf("using AMI %s (%s) as the previous patch and %s (%s) as the target", older.imageID, older.name, target, versions[start].name))
 	return older.imageID, target
+}
+
+// GetMarketplaceAMI returns the newest available x86_64 AWS Marketplace image based on Amazon Linux 2023, which carries
+// Marketplace product codes. Callers mustn't launch it: the test account isn't subscribed.
+func (env *Environment) GetMarketplaceAMI() string {
+	GinkgoHelper()
+	var images []ec2types.Image
+	paginator := ec2.NewDescribeImagesPaginator(env.EC2API, &ec2.DescribeImagesInput{
+		Owners: []string{"aws-marketplace"},
+		Filters: []ec2types.Filter{
+			{Name: aws.String("architecture"), Values: []string{string(ec2types.ArchitectureValuesX8664)}},
+			{Name: aws.String("state"), Values: []string{string(ec2types.ImageStateAvailable)}},
+			{Name: aws.String("name"), Values: []string{"*Amazon Linux 2023*"}},
+			{Name: aws.String("product-code.type"), Values: []string{string(ec2types.ProductCodeValuesMarketplace)}},
+		},
+	})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(env.Context)
+		Expect(err).ToNot(HaveOccurred())
+		images = append(images, lo.Filter(page.Images, func(i ec2types.Image, _ int) bool { return len(i.ProductCodes) > 0 })...)
+	}
+	Expect(images).ToNot(BeEmpty(), "no Amazon Linux 2023 Marketplace AMI in %s", env.Region)
+	// CreationDate is ISO 8601, so it sorts lexically
+	image := lo.MaxBy(images, func(a, b ec2types.Image) bool { return aws.ToString(a.CreationDate) > aws.ToString(b.CreationDate) })
+	By(fmt.Sprintf("using Marketplace AMI %s (%s)", aws.ToString(image.ImageId), strings.TrimSpace(aws.ToString(image.Name))))
+	return aws.ToString(image.ImageId)
+}
+
+// ExpectLegacyBIOSCopy registers a copy of the AMI that requires legacy-bios and returns its ID. It keeps the AMI's
+// architecture, root device, ENA, SR-IOV, IMDS support and block device mappings. EC2 registers only from snapshots the
+// account owns, so each EBS snapshot is copied first. Cleanup deregisters the copy and deletes the copied snapshots.
+func (env *Environment) ExpectLegacyBIOSCopy(amiID string) string {
+	GinkgoHelper()
+	out, err := env.EC2API.DescribeImages(env.Context, &ec2.DescribeImagesInput{ImageIds: []string{amiID}})
+	Expect(err).ToNot(HaveOccurred())
+	Expect(out.Images).To(HaveLen(1))
+	image := out.Images[0]
+	tags := []ec2types.Tag{{Key: aws.String("testing/cluster"), Value: aws.String(env.ClusterName)}}
+	var copyID string
+	var snapshotIDs []string
+	DeferCleanup(func() {
+		if copyID != "" {
+			_, err := env.EC2API.DeregisterImage(env.Context, &ec2.DeregisterImageInput{ImageId: aws.String(copyID)})
+			Expect(err).ToNot(HaveOccurred())
+		}
+		for _, id := range snapshotIDs {
+			// The snapshot stays in use by the image briefly after it is deregistered
+			Eventually(func(g Gomega) {
+				_, err := env.EC2API.DeleteSnapshot(env.Context, &ec2.DeleteSnapshotInput{SnapshotId: aws.String(id)})
+				g.Expect(err).ToNot(HaveOccurred())
+			}).WithTimeout(time.Minute).Should(Succeed())
+		}
+	})
+	bdms := lo.Map(image.BlockDeviceMappings, func(bdm ec2types.BlockDeviceMapping, _ int) ec2types.BlockDeviceMapping {
+		if bdm.Ebs == nil || bdm.Ebs.SnapshotId == nil {
+			return bdm
+		}
+		snapshot, err := env.EC2API.CopySnapshot(env.Context, &ec2.CopySnapshotInput{
+			SourceRegion:      aws.String(env.Region),
+			SourceSnapshotId:  bdm.Ebs.SnapshotId,
+			Description:       aws.String(fmt.Sprintf("legacy-bios copy of %s from %s", aws.ToString(bdm.Ebs.SnapshotId), amiID)),
+			TagSpecifications: []ec2types.TagSpecification{{ResourceType: ec2types.ResourceTypeSnapshot, Tags: tags}},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		snapshotIDs = append(snapshotIDs, aws.ToString(snapshot.SnapshotId))
+		ebs := *bdm.Ebs
+		// The copied snapshot sets the encryption
+		ebs.SnapshotId, ebs.Encrypted, ebs.KmsKeyId = snapshot.SnapshotId, nil, nil
+		bdm.Ebs = &ebs
+		return bdm
+	})
+	Expect(ec2.NewSnapshotCompletedWaiter(env.EC2API).Wait(env.Context, &ec2.DescribeSnapshotsInput{SnapshotIds: snapshotIDs}, 10*time.Minute)).To(Succeed())
+	registered, err := env.EC2API.RegisterImage(env.Context, &ec2.RegisterImageInput{
+		Name:                aws.String(fmt.Sprintf("%s-legacy-bios-%s", aws.ToString(image.Name), lo.RandomString(8, lo.LowerCaseLettersCharset))),
+		Description:         aws.String(fmt.Sprintf("legacy-bios copy of %s", amiID)),
+		BootMode:            ec2types.BootModeValuesLegacyBios,
+		Architecture:        image.Architecture,
+		RootDeviceName:      image.RootDeviceName,
+		VirtualizationType:  aws.String(string(image.VirtualizationType)),
+		EnaSupport:          image.EnaSupport,
+		SriovNetSupport:     image.SriovNetSupport,
+		ImdsSupport:         image.ImdsSupport,
+		BlockDeviceMappings: bdms,
+		TagSpecifications:   []ec2types.TagSpecification{{ResourceType: ec2types.ResourceTypeImage, Tags: tags}},
+	})
+	Expect(err).ToNot(HaveOccurred())
+	copyID = aws.ToString(registered.ImageId)
+	Expect(ec2.NewImageAvailableWaiter(env.EC2API).Wait(env.Context, &ec2.DescribeImagesInput{ImageIds: []string{copyID}}, 10*time.Minute)).To(Succeed())
+	By(fmt.Sprintf("registered %s, a legacy-bios copy of %s", copyID, amiID))
+	return copyID
 }
 
 // GetReplaceRootVolumeTasks returns every replace root volume task EC2 lists for the instances, by anyone, in any state.

@@ -183,9 +183,9 @@ func RegisterTests() bool {
 			expectRollout(before, budget, false, 45*time.Minute)
 			Env.EventuallyExpectHealthyPodCount(selector, nodes)
 
-			if e.fallback {
+			if e.fallback != "" {
 				for _, nc := range before.nodeClaims {
-					Env.EventuallyExpectEvent(nc, "InPlaceUpgradeFallback", cloudprovider.InPlaceGateNotAMIOnly)
+					Env.EventuallyExpectEvent(nc, "InPlaceUpgradeFallback", ": "+e.fallback)
 				}
 			}
 			if e.noInPlaceUpgradeStatus {
@@ -194,7 +194,16 @@ func RegisterTests() bool {
 			Expect(Env.GetReplaceRootVolumeTasks(before.instanceIDs()...)).To(BeEmpty())
 			eventuallyExpectRootsReleased(before, false)
 		},
-			Entry("when the AMI and security groups drift together", replaceEntry{setup: ineligibleSecurityGroup, fallback: true}),
+			Entry("when the AMI and security groups drift together", replaceEntry{setup: ineligibleSecurityGroup, fallback: cloudprovider.InPlaceGateNotAMIOnly}),
+			Entry("when the target AMI's boot mode doesn't match the instance", replaceEntry{fallback: rootvolume.ReasonBootMode, setup: func() func() {
+				// The uefi-preferred previous AMI boots these types, which support both modes, in UEFI. A swap keeps the
+				// instance's boot mode, so EC2 refuses a target that requires legacy-bios, and the replacements boot it.
+				coretest.ReplaceRequirements(NodePool, karpv1.NodeSelectorRequirementWithMinValues{
+					Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"c5.large", "m5.large"},
+				})
+				targetAMI = Env.ExpectLegacyBIOSCopy(targetAMI)
+				return func() {}
+			}}),
 			Entry("when amiDriftAction is ReplaceNode", replaceEntry{noInPlaceUpgradeStatus: true, setup: func() func() {
 				NodeClass.Spec.AMIDriftAction = lo.ToPtr(v1.AMIDriftActionReplaceNode)
 				return func() {}
@@ -205,6 +214,20 @@ func RegisterTests() bool {
 				return func() {}
 			}}),
 		)
+
+		// Only the EC2NodeClass is created, so nothing launches the AMI: the account isn't subscribed to it
+		It("should report a Marketplace AMI as unsupported", func() {
+			ami := Env.GetMarketplaceAMI()
+			NodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{ID: ami}}
+			Env.ExpectCreated(NodeClass)
+			Eventually(func(g Gomega) {
+				g.Expect(Env.Client.Get(Env, client.ObjectKeyFromObject(NodeClass), NodeClass)).To(Succeed())
+				status, ok := lo.Find(NodeClass.Status.AMIs, func(a v1.AMI) bool { return a.ID == ami })
+				g.Expect(ok).To(BeTrue(), "AMI %s isn't in status.amis", ami)
+				g.Expect(status.InPlaceUpgrade).To(HaveValue(Equal(v1.InPlaceUpgrade{Supported: false, Reason: v1.InPlaceUpgradeReasonProductCodes})))
+			}).Should(Succeed())
+			Env.ExpectNodeClaimCount("==", 0)
+		})
 
 		// Kept apart from the in-place table so a tagging failure doesn't hide the other checks
 		It("should tag the new root volume", func() {
@@ -248,8 +271,8 @@ type inPlaceEntry struct {
 type replaceEntry struct {
 	// setup runs before the pool is created and returns what to change along with the AMI
 	setup func() (alsoChange func())
-	// fallback expects InPlaceUpgradeFallback/NotAMIOnlyDrift on each original NodeClaim
-	fallback bool
+	// fallback is the cause expected in an InPlaceUpgradeFallback event on each original NodeClaim
+	fallback string
 	// inactive expects a Warning InPlaceUpgradeInactive event on the EC2NodeClass
 	inactive bool
 	// noInPlaceUpgradeStatus expects status.amis[].inPlaceUpgrade to be absent
