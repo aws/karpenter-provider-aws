@@ -65,7 +65,7 @@ var (
 
 // InstanceStatusController polls EC2 DescribeInstanceStatus to detect unhealthy instances
 // and scheduled maintenance events, then cordons and drains affected nodes.
-// When NodeRepair is enabled without legacy node repair, instance and system status check failures are published
+// When NodeRepair is enabled, instance and system status check failures are published
 // as the EC2StatusReady Node condition instead, so this controller only handles scheduled maintenance events.
 // TODO(NodeRepair GA): drop instance and system status handling here and move DescribeInstanceStatus
 // polling out of the interruption controller.
@@ -99,7 +99,7 @@ func (c *InstanceStatusController) Reconcile(ctx context.Context) (reconciler.Re
 	ctx = injection.WithControllerName(ctx, "interruption.instancestatus")
 
 	categories := []instancestatus.Category{instancestatus.InstanceStatus, instancestatus.SystemStatus, instancestatus.EventStatus}
-	if coreoptions.FromContext(ctx).FeatureGates.NodeRepair && !coreoptions.FromContext(ctx).LegacyNodeRepair {
+	if coreoptions.FromContext(ctx).FeatureGates.NodeRepair {
 		categories = []instancestatus.Category{instancestatus.EventStatus}
 	}
 	instanceStatuses, err := c.instanceStatusProvider.List(ctx, categories...)

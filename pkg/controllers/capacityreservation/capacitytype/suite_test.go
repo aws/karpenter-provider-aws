@@ -67,7 +67,7 @@ var _ = BeforeSuite(func() {
 	awsEnv = test.NewEnvironment(ctx, env)
 
 	cloudProvider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, events.NewRecorder(&record.FakeRecorder{}),
-		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""))
+		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.RootVolumeProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""))
 	controller = capacitytype.NewController(env.Client, cloudProvider)
 })
 
@@ -148,6 +148,33 @@ var _ = Describe("Capacity Reservation Capacity Type Controller", func() {
 		Expect(node.Labels).To(HaveKeyWithValue(karpv1.CapacityTypeLabelKey, karpv1.CapacityTypeOnDemand))
 		Expect(node.Labels).ToNot(HaveKey(corecloudprovider.ReservationIDLabel))
 		Expect(node.Labels).ToNot(HaveKey(v1.LabelCapacityReservationType))
+	})
+	Context("Interruptible Label", func() {
+		demote := func() {
+			nodeClaim.Labels[v1.LabelCapacityReservationInterruptible] = "false"
+			node.Labels[v1.LabelCapacityReservationInterruptible] = "false"
+			out := awsEnv.EC2API.DescribeInstancesBehavior.Output.Clone()
+			out.Reservations[0].Instances[0].CapacityReservationId = nil
+			awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(out)
+			ExpectApplied(ctx, env.Client, nodeClaim, node)
+			ExpectSingletonReconciled(ctx, controller)
+			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
+			node = ExpectExists(ctx, env.Client, node)
+			Expect(nodeClaim.Labels).To(HaveKeyWithValue(karpv1.CapacityTypeLabelKey, karpv1.CapacityTypeOnDemand))
+			Expect(node.Labels).To(HaveKeyWithValue(karpv1.CapacityTypeLabelKey, karpv1.CapacityTypeOnDemand))
+		}
+		It("should keep the interruptible label when it isn't a reserved capacity label", func() {
+			demote()
+			Expect(nodeClaim.Labels).To(HaveKeyWithValue(v1.LabelCapacityReservationInterruptible, "false"))
+			Expect(node.Labels).To(HaveKeyWithValue(v1.LabelCapacityReservationInterruptible, "false"))
+		})
+		It("should remove the interruptible label when ReservedCapacityMigration registers it as a reserved capacity label", func() {
+			corecloudprovider.ReservedCapacityLabels.Insert(v1.LabelCapacityReservationInterruptible)
+			DeferCleanup(func() { corecloudprovider.ReservedCapacityLabels.Delete(v1.LabelCapacityReservationInterruptible) })
+			demote()
+			Expect(nodeClaim.Labels).ToNot(HaveKey(v1.LabelCapacityReservationInterruptible))
+			Expect(node.Labels).ToNot(HaveKey(v1.LabelCapacityReservationInterruptible))
+		})
 	})
 	It("should demote nodes from reserved to on-demand even if their nodeclaim was demoted previously", func() {
 		out := awsEnv.EC2API.DescribeInstancesBehavior.Output.Clone()
