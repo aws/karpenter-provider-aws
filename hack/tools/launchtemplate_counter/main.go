@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/labels"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	coretest "sigs.k8s.io/karpenter/pkg/test"
@@ -45,6 +46,8 @@ import (
 )
 
 func main() {
+	// Instance types read the label registry; tag keys and reserved capacity labels aren't used, so not v1.Register.
+	lo.Must0(labels.Register(v1.LabelOptions()...))
 	lo.Must0(os.Setenv("AWS_SDK_LOAD_CONFIG", "true"))
 
 	ctx := coreoptions.ToContext(context.Background(), coretest.Options(coretest.OptionsFields{

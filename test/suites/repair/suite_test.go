@@ -17,6 +17,7 @@ package repair_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/repair"
 
@@ -27,7 +28,7 @@ import (
 func TestRepair(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		repair.Env = aws.NewEnvironment(t)
+		repair.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		repair.Env.Stop()

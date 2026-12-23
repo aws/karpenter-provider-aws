@@ -99,7 +99,7 @@ func registerTags() bool {
 				profile := Env.EventuallyExpectInstanceProfileExists(NodeClass.Status.InstanceProfile)
 				Expect(profile.Tags).To(ContainElements(
 					iamtypes.Tag{Key: lo.ToPtr(fmt.Sprintf("kubernetes.io/cluster/%s", Env.ClusterName)), Value: lo.ToPtr("owned")},
-					iamtypes.Tag{Key: lo.ToPtr(v1.LabelNodeClass), Value: lo.ToPtr(NodeClass.Name)},
+					iamtypes.Tag{Key: lo.ToPtr(v1.NodeClassTagKey), Value: lo.ToPtr(NodeClass.Name)},
 					iamtypes.Tag{Key: lo.ToPtr(v1.EKSClusterNameTagKey), Value: lo.ToPtr(Env.ClusterName)},
 				))
 			})
@@ -120,8 +120,8 @@ func registerTags() bool {
 				ctx := options.ToContext(Env.Context, &options.Options{})
 				nodeInstance := instance.NewInstance(ctx, Env.GetInstance(node.Name))
 				Expect(nodeInstance.Tags).To(HaveKeyWithValue("Name", node.Name))
-				Expect(nodeInstance.Tags).To(HaveKeyWithValue("karpenter.sh/nodeclaim", nodeClaim.Name))
-				Expect(nodeInstance.Tags).To(HaveKeyWithValue("eks:eks-cluster-name", Env.ClusterName))
+				Expect(nodeInstance.Tags).To(HaveKeyWithValue(v1.NodeClaimTagKey, nodeClaim.Name))
+				Expect(nodeInstance.Tags).To(HaveKeyWithValue(v1.EKSClusterNameTagKey, Env.ClusterName))
 			})
 			It("shouldn't overwrite custom Name tags", func() {
 				NodeClass = test.EC2NodeClass(*NodeClass, v1.EC2NodeClass{Spec: v1.EC2NodeClassSpec{
@@ -158,8 +158,8 @@ func registerTags() bool {
 				ctx := options.ToContext(Env.Context, &options.Options{})
 				nodeInstance := instance.NewInstance(ctx, Env.GetInstance(node.Name))
 				Expect(nodeInstance.Tags).To(HaveKeyWithValue("Name", "custom-name"))
-				Expect(nodeInstance.Tags).To(HaveKeyWithValue("karpenter.sh/nodeclaim", nodeClaim.Name))
-				Expect(nodeInstance.Tags).To(HaveKeyWithValue("eks:eks-cluster-name", Env.ClusterName))
+				Expect(nodeInstance.Tags).To(HaveKeyWithValue(v1.NodeClaimTagKey, nodeClaim.Name))
+				Expect(nodeInstance.Tags).To(HaveKeyWithValue(v1.EKSClusterNameTagKey, Env.ClusterName))
 			})
 			It("should tag instance with eks:eks-cluster-name tag when the tag doesn't exist", func() {
 				pod := coretest.Pod()

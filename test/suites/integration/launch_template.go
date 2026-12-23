@@ -40,7 +40,7 @@ func registerLaunchTemplate() bool {
 			Eventually(func(g Gomega) {
 				output, _ := Env.EC2API.DescribeLaunchTemplates(Env.Context, &ec2.DescribeLaunchTemplatesInput{
 					Filters: []ec2types.Filter{
-						{Name: aws.String(fmt.Sprintf("tag:%s", v1.LabelNodeClass)), Values: []string{NodeClass.Name}},
+						{Name: aws.String(fmt.Sprintf("tag:%s", v1.NodeClassTagKey)), Values: []string{NodeClass.Name}},
 					},
 				})
 				g.Expect(output.LaunchTemplates).To(HaveLen(0))

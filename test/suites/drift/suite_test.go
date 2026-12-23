@@ -17,6 +17,7 @@ package drift_test
 import (
 	"testing"
 
+	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	"github.com/aws/karpenter-provider-aws/test/pkg/environment/aws"
 	"github.com/aws/karpenter-provider-aws/test/suites/drift"
 
@@ -27,7 +28,7 @@ import (
 func TestDrift(t *testing.T) {
 	RegisterFailHandler(Fail)
 	BeforeSuite(func() {
-		drift.Env = aws.NewEnvironment(t)
+		drift.Env = aws.NewEnvironment(t, v1.LabelOptions(), v1.DefaultTagKeys())
 	})
 	AfterSuite(func() {
 		drift.Env.Stop()

@@ -176,11 +176,12 @@ verify: tidy download ## Verify code. Includes dependencies, linting, formatting
 	go generate ./...
 	hack/boilerplate.sh
 	cp  $(KARPENTER_CORE_DIR)/pkg/apis/crds/* pkg/apis/crds
-	# The scripts below rewrite the CRDs they edit in yq's formatting rather than controller-gen's.
-	# ec2nodeclasses.yaml is no longer one of them, so it's passed through yq to keep its formatting stable
+	# ec2nodeclasses.yaml is checked in with yq's formatting rather than controller-gen's, so it's passed through yq
+	# to keep its formatting stable
 	yq eval --inplace '.' pkg/apis/crds/karpenter.k8s.aws_ec2nodeclasses.yaml
-	bash -c 'source ./hack/validation/requirements.sh && injectDomainRequirementRestrictions "karpenter.k8s.aws"'
-	bash -c 'source ./hack/validation/labels.sh && injectDomainLabelRestrictions "karpenter.k8s.aws"'
+	# Generate the label rules of the copied core CRDs from the AWS label options. The AWS kwok build applies these
+	# CRDs too; they don't restrict karpenter.kwok.sh, so kwok's Go policy is intentionally stricter than admission.
+	go run ./hack/crdgen --base pkg/apis/crds --out pkg/apis/crds
 	cp pkg/apis/crds/* charts/karpenter-crd/templates
 	hack/mutation/crd_annotations.sh
 	hack/github/dependabot.sh
@@ -189,6 +190,7 @@ verify: tidy download ## Verify code. Includes dependencies, linting, formatting
 	# instead of the post-merge DryRunGen drift check.
 	KARPENTER_CORE_DIR=$(KARPENTER_CORE_DIR) $(WITH_GOFLAGS) ./hack/docgen.sh metrics annotations
 	$(foreach dir,$(MOD_DIRS),cd $(dir) && golangci-lint run $(newline))
+	go run sigs.k8s.io/karpenter/hack/tools/labelsbind/cmd/labelsbind ./...
 	@git diff --quiet ||\
 		{ echo "New file modification detected in the Git working tree. Please check in before commit."; git --no-pager diff --name-only | uniq | awk '{print "  - " $$0}'; \
 		if [ "${CI}" = true ]; then\
