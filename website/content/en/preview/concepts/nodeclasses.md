@@ -60,6 +60,9 @@ spec:
   # May be omitted when using an `alias` amiSelectorTerm, otherwise required.
   amiFamily: AL2
 
+  # Optional, how nodes drifted only by their AMI are updated, ReplaceNode when unset
+  amiDriftAction: ReplaceNode
+
   # Required, discovers subnets to attach to instances
   # Each term in the array of subnetSelectorTerms is ORed together
   # Within a single term, all conditions are ANDed
@@ -1035,6 +1038,30 @@ Specify using custom ssm parameter name or ARN:
 When using a custom SSM parameter, you'll need to expand the `ssm:GetParameter` permissions on the Karpenter IAM role to include your custom parameter, as the default policy only allows access to the AWS public parameters.
 {{% /alert %}}
 
+## spec.amiDriftAction
+
+<i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Alpha]({{<ref "../reference/settings#aws-specific-feature-gates" >}})
+
+`amiDriftAction` controls how Karpenter resolves [drift]({{<ref "./disruption/#drift" >}}) caused only by the EC2NodeClass resolving a new AMI.
+
+| Value | Behavior |
+|-------|----------|
+| `ReplaceNode` | Default when unset. Karpenter launches a replacement node and terminates the drifted one, as it does for every other drift. |
+| `ReplaceRootVolume` | Karpenter drains the node and replaces the root volume of the running instance with one restored from the new AMI, through a reboot. The instance, its instance-store volumes, its other EBS volumes and its capacity reservation are kept. Nodes that don't qualify are replaced as with `ReplaceNode`. |
+
+```yaml
+spec:
+  amiDriftAction: ReplaceRootVolume
+```
+
+Changing `amiDriftAction` doesn't drift nodes on its own.
+
+`ReplaceRootVolume` takes effect only when both the `ReplaceRootVolume` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) and the `InPlaceDrift` [feature gate]({{<ref "../reference/settings#feature-gates" >}}) are enabled.
+While either gate is disabled, Karpenter treats the field as `ReplaceNode`, leaves `inPlaceUpgrade` unset in [`status.amis`]({{< ref "#statusamis" >}}), and records an `InPlaceUpgradeInactive` warning event on the EC2NodeClass.
+While both are enabled, Karpenter reports which AMIs nodes can move to in place in [`status.amis`]({{< ref "#statusamis" >}}), and whether the controller may replace root volumes in the `InPlaceUpgradeAuthorized` [status condition]({{< ref "#statusconditions" >}}).
+
+For when to choose `ReplaceRootVolume`, the permissions it needs, which nodes qualify and what happens during a replacement, see [Updating AMIs In Place]({{< relref "../tasks/managing-amis#updating-amis-in-place" >}}).
+
 ## spec.capacityReservationSelectorTerms
 
 <i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Beta]({{<ref "../reference/settings#feature-gates" >}})
@@ -1946,6 +1973,39 @@ status:
 
 [`status.amis`]({{< ref "#statusamis" >}}) contains the resolved `id`, `name`, `requirements`, and the `deprecated` status of either the default AMIs for the [`spec.amiFamily`]({{< ref "#specamifamily" >}}) or the AMIs selected by the [`spec.amiSelectorTerms`]({{< ref "#specamiselectorterms" >}}) if this field is specified. The `deprecated` status will be shown for resolved AMIs that are deprecated.
 
+When [`spec.amiDriftAction`]({{< ref "#specamidriftaction" >}}) is `ReplaceRootVolume` and the `ReplaceRootVolume` and `InPlaceDrift` feature gates are enabled, each AMI also reports `inPlaceUpgrade`, the result of the AMI checks for [in-place AMI updates]({{< relref "../tasks/managing-amis#which-nodes-are-updated-in-place" >}}):
+
+| Field | Description |
+|-------|-------------|
+| `supported` | `true` when nodes can move to this AMI by replacing their root volume, subject to the per-node checks. |
+| `reason` | Set when `supported` is `false`: `ProductCodes` (the AMI has AWS Marketplace product codes), `SnapshotNotReadable` (the account can't create a volume from the AMI's root snapshot), `Unknown` or `ChecksIncomplete`. |
+| `message` | Names the check that couldn't complete, when `reason` is `Unknown` or `ChecksIncomplete`. |
+
+`Unknown` means a check couldn't complete, and drifted nodes wait. After 15 minutes it becomes `ChecksIncomplete`, and drifted nodes are replaced. Karpenter keeps those 15 minutes in memory rather than in the status, so a controller restart or leader change starts them again, unless the AMI already reports `ChecksIncomplete`.
+
+```yaml
+status:
+  amis:
+  - id: ami-0abc
+    name: custom-ami-amd64
+    requirements: [...]
+    inPlaceUpgrade:
+      supported: true
+  - id: ami-0def
+    name: custom-ami-arm64
+    requirements: [...]
+    inPlaceUpgrade:
+      supported: false
+      reason: SnapshotNotReadable
+  - id: ami-0jkl
+    name: golden-ami-arm64
+    requirements: [...]
+    inPlaceUpgrade:
+      supported: false
+      reason: Unknown
+      message: checking the root snapshot's permissions failed
+```
+
 #### Examples
 
 AMIs resolved with an AL2 alias:
@@ -2088,6 +2148,7 @@ NodeClasses have the following status conditions:
 | ValidationSucceeded  | EC2NodeClass validation succeeded.                                                                                                                                                                                                |
 | PlacementGroupReady  | Referenced placement groups are discovered.                                                                                                                                                                                       |
 | CapacityReservationsReady | Referenced capacity reservations are discovered. Only present when the capacity reservation feature is enabled.                                                                                                                   |
+| InPlaceUpgradeAuthorized | The controller may replace root volumes to resolve AMI drift. Only present when [`spec.amiDriftAction`]({{< ref "#specamidriftaction" >}}) is `ReplaceRootVolume` and the `ReplaceRootVolume` and `InPlaceDrift` feature gates are enabled. Not part of `Ready`; see [Permissions for In-Place Updates]({{< relref "../tasks/managing-amis#permissions-for-in-place-updates" >}}). |
 | Ready                | Top level condition that indicates if the nodeClass is ready. If any of the underlying conditions is `False` then this condition is set to `False` and `Message` on the condition indicates the dependency that was not resolved. |
 
 The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet`]({{< ref "#speckubelet" >}}) and [CEL expressions]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}) in `spec.blockDeviceMappings`:
