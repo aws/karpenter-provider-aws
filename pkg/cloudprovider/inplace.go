@@ -18,6 +18,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"time"
 
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -72,9 +73,13 @@ func (c *CloudProvider) lookupRootVolumeTask(ctx context.Context, nodeClaim *kar
 }
 
 // nodeImage returns the image the node runs and whether Karpenter's latest swap on it failed. An unfinished task holds
-// drift, since terminating mid-swap would leave the original root volume behind. A succeeded task's image counts before
-// the nodeclaim.rootvolume controller copies it to status.imageID, so a finished swap isn't seen as AMI drift again.
-func nodeImage(nodeClaim *karpv1.NodeClaim, task *rootvolume.Task) (string, bool, error) {
+// drift, since terminating mid-swap would leave the original root volume behind. A stuck task counts as failed instead,
+// so a node that is still drifted is replaced rather than held forever. A succeeded task's image counts before the
+// nodeclaim.rootvolume controller copies it to status.imageID, so a finished swap isn't seen as AMI drift again.
+func nodeImage(nodeClaim *karpv1.NodeClaim, task *rootvolume.Task, now time.Time) (string, bool, error) {
+	if rootvolume.Stuck(nodeClaim, task, now) {
+		return nodeClaim.Status.ImageID, true, nil
+	}
 	if task != nil && !task.Terminal() {
 		return "", false, taskInProgressError(task)
 	}
@@ -95,7 +100,7 @@ type inPlaceEvaluation struct {
 }
 
 func (c *CloudProvider) inPlaceDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, task *rootvolume.Task) (cloudprovider.DriftStatus, error) {
-	imageID, failed, err := nodeImage(nodeClaim, task)
+	imageID, failed, err := nodeImage(nodeClaim, task, c.clk.Now())
 	if err != nil {
 		return cloudprovider.DriftStatus{}, err
 	}
@@ -233,7 +238,7 @@ func (c *CloudProvider) taskDriftStatus(ctx context.Context, nodeClaim *karpv1.N
 	case replacesRootVolume(ctx, nodeClass):
 		return c.inPlaceDriftStatus(ctx, nodeClaim, nodeClass, task)
 	}
-	imageID, _, err := nodeImage(nodeClaim, task)
+	imageID, _, err := nodeImage(nodeClaim, task, c.clk.Now())
 	if err != nil {
 		return cloudprovider.DriftStatus{}, err
 	}
@@ -243,7 +248,7 @@ func (c *CloudProvider) taskDriftStatus(ctx context.Context, nodeClaim *karpv1.N
 // replaceRootVolume re-evaluates the gates, since the AMI or node may have changed during the drain. A drift reboot
 // either swaps the root volume or fails so core replaces the drained node; it never falls back to RebootInstances.
 func (c *CloudProvider) replaceRootVolume(ctx context.Context, nodeClaim *karpv1.NodeClaim, nodeClass *v1.EC2NodeClass, instanceID, operationID string, task *rootvolume.Task) error {
-	imageID, failed, err := nodeImage(nodeClaim, task)
+	imageID, failed, err := nodeImage(nodeClaim, task, c.clk.Now())
 	var e inPlaceEvaluation
 	if err == nil {
 		e, err = c.evaluateInPlace(ctx, nodeClaim, nodeClass, imageID, failed)

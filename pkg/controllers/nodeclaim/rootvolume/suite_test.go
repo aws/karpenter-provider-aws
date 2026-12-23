@@ -233,15 +233,22 @@ var _ = Describe("Controller", func() {
 		Expect(result.RequeueAfter).To(BeZero())
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Status.ImageID).To(Equal(targetImageID))
 	})
-	It("should keep requeueing an unfinished task long after the reboot ended and patch the image once it succeeds", func() {
+	It("should keep requeueing an unfinished task after the reboot ended until it is stuck, and patch the image if it succeeds later", func() {
 		apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now(), drifted)
 		id := putTask(targetImageID, token, ec2types.ReplaceRootVolumeTaskStateInProgress)
 		result := ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
 		// A task that runs long after the reboot ended stays in scope, so its result isn't lost
-		fakeClock.Step(time.Hour)
+		fakeClock.Step(rootvolumeprovider.StuckTimeout - time.Second)
 		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
+		Expect(fakeRecorder.Events).ToNot(Receive())
+		// Past the timeout the task is stuck, so polling stops with a warning
+		fakeClock.Step(time.Second)
+		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
+		Expect(result.RequeueAfter).To(BeZero())
+		Expect(fakeRecorder.Events).To(Receive(And(ContainSubstring("Warning RootVolumeReplacementStuck"), ContainSubstring(id))))
+		Expect(ExpectExists(ctx, env.Client, nodeClaim).Status.ImageID).To(Equal(launchImageID))
 
 		fakeEC2API.SetReplaceRootVolumeTaskState(id, ec2types.ReplaceRootVolumeTaskStateSucceeded)
 		fakeClock.Step(rootvolume.PollInterval)
@@ -254,6 +261,29 @@ var _ = Describe("Controller", func() {
 		result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
 		Expect(result.RequeueAfter).To(BeZero())
 		Expect(fakeEC2API.DescribeReplaceRootVolumeTasksBehavior.Calls()).To(Equal(calls))
+	})
+	DescribeTable("should stop requeueing every unfinished task state once it is stuck after the reboot ended",
+		func(state ec2types.ReplaceRootVolumeTaskState) {
+			apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now().Add(-rootvolumeprovider.StuckTimeout+time.Minute), drifted)
+			putTask(targetImageID, token, state)
+			result := ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
+			Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
+			fakeClock.Step(time.Minute)
+			result = ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
+			Expect(result.RequeueAfter).To(BeZero())
+			Expect(fakeRecorder.Events).To(Receive(ContainSubstring("Warning RootVolumeReplacementStuck")))
+		},
+		Entry("pending", ec2types.ReplaceRootVolumeTaskStatePending),
+		Entry("in-progress", ec2types.ReplaceRootVolumeTaskStateInProgress),
+		Entry("failing", ec2types.ReplaceRootVolumeTaskStateFailing),
+		Entry("failing-detached", rootvolumeprovider.TaskStateFailingDetached),
+		Entry("an unknown state", ec2types.ReplaceRootVolumeTaskState("paused")),
+	)
+	It("should keep requeueing an unfinished task while rebooting, however long ago the reboot started", func() {
+		apply(conditionTrue, karpv1.RebootReasonIssued, fakeClock.Now().Add(-2*rootvolumeprovider.StuckTimeout))
+		putTask(targetImageID, token, ec2types.ReplaceRootVolumeTaskStateInProgress)
+		result := ExpectObjectReconciled(ctx, env.Client, controller, nodeClaim)
+		Expect(result.RequeueAfter).To(Equal(rootvolume.PollInterval))
 	})
 	It("should read once after a restart for a reboot that ended long ago, then answer from the cache", func() {
 		apply(conditionFalse, karpv1.RebootReasonSucceeded, fakeClock.Now().Add(-2*time.Hour), drifted)

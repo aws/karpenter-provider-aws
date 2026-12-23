@@ -45,6 +45,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cloudproviderevents "github.com/aws/karpenter-provider-aws/pkg/cloudprovider/events"
@@ -67,6 +68,7 @@ var _ cloudprovider.CloudProvider = (*CloudProvider)(nil)
 type CloudProvider struct {
 	kubeClient client.Client
 	recorder   events.Recorder
+	clk        clock.Clock
 
 	instanceTypeProvider        instancetype.Provider
 	instanceProvider            instance.Provider
@@ -106,6 +108,7 @@ func New(
 		capacityReservationProvider: capacityReservationProvider,
 		placementGroupProvider:      placementGroupProvider,
 		recorder:                    recorder,
+		clk:                         clock.RealClock{},
 		instanceTypeStore:           store,
 		nvidiaDRAProvider:           nvidiadra.NewDefaultProvider(),
 		efaDRAProvider:              efadra.NewDefaultProvider(),
@@ -126,6 +129,11 @@ type Option func(*CloudProvider)
 // conditions and timing as before.
 func WithLegacyRepairPolicies(enabled bool) Option {
 	return func(c *CloudProvider) { c.legacyRepairPolicies = enabled }
+}
+
+// WithClock sets the clock that bounds how long drift waits on an unfinished root volume replacement task.
+func WithClock(clk clock.Clock) Option {
+	return func(c *CloudProvider) { c.clk = clk }
 }
 
 // WithRebootForRepair makes the reboot-clearable repair policies reboot the node in place instead of replacing it.
@@ -332,7 +340,7 @@ func (c *CloudProvider) DisruptionReasons() []karpv1.DisruptionReason {
 
 // GetDriftStatus answers RebootNode only for AMI-only drift on a ReplaceRootVolume EC2NodeClass that passes the in-place
 // gates. While a swap Karpenter started is unconfirmed it returns a DriftOperationInProgressError, so core neither
-// reboots again nor clears drift.
+// reboots again nor clears drift, until the swap's task is stuck and counts as failed.
 func (c *CloudProvider) GetDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim) (cloudprovider.DriftStatus, error) {
 	nodeClass, err := c.resolveNodeClassFromNodeClaim(ctx, nodeClaim)
 	if errors.IsNotFound(err) {

@@ -94,3 +94,13 @@ func NodeClaimRootVolumeReplacementDetached(nodeClaim *karpv1.NodeClaim, taskID 
 		DedupeValues:   []string{string(nodeClaim.UID), taskID},
 	}
 }
+
+func NodeClaimRootVolumeReplacementStuck(nodeClaim *karpv1.NodeClaim, taskID string, state string) events.Event {
+	return events.Event{
+		InvolvedObject: nodeClaim,
+		Type:           corev1.EventTypeWarning,
+		Reason:         "RootVolumeReplacementStuck",
+		Message:        fmt.Sprintf("Replace root volume task %s is still %s long after the reboot ended, treating it as failed", taskID, state),
+		DedupeValues:   []string{string(nodeClaim.UID), taskID},
+	}
+}

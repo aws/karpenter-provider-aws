@@ -151,7 +151,7 @@ var _ = Describe("In-place AMI drift", func() {
 	newProvider = func() *cloudprovider.CloudProvider {
 		return cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, events.NewRecorder(fakeRecorder), env.Client,
 			awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider,
-			awsEnv.InstanceTypeStore, testCABundle, rootVolumes)
+			awsEnv.InstanceTypeStore, testCABundle, rootVolumes, cloudprovider.WithClock(clk))
 	}
 	unknown := func() *v1.InPlaceUpgrade {
 		return &v1.InPlaceUpgrade{Reason: v1.InPlaceUpgradeReasonUnknown, Message: "checking the root snapshot's permissions failed"}
@@ -438,6 +438,15 @@ var _ = Describe("In-place AMI drift", func() {
 				nodeClaim.Annotations[v1.AnnotationEC2NodeClassHash] = "different"
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				expectInProgress("is in-progress")
+			})
+			It("should replace once a swap's task is stuck after the reboot ended", func() {
+				rebootingSince(clk.Now().Add(-rootvolume.StuckTimeout + time.Minute))
+				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")
+				t.CompleteTime = time.Time{}
+				addTask(t)
+				expectInProgress("is in-progress")
+				clk.Step(time.Minute)
+				Expect(driftStatus()).To(Equal(corecloudprovider.DriftStatus{Action: corecloudprovider.ReplaceNode, Reason: cloudprovider.AMIDrift}))
 			})
 			It("should replace as soon as the swap's task detached the root volume", func() {
 				t := task(newStandardAMI, rootvolume.TaskStateFailingDetached, "token")
@@ -734,6 +743,40 @@ var _ = Describe("In-place AMI drift", func() {
 				Entry("failing, after the reboot", ec2types.ReplaceRootVolumeTaskStateFailing, false),
 				Entry("unknown state, after the reboot", ec2types.ReplaceRootVolumeTaskState("paused"), false),
 			)
+			DescribeTable("should replace a drifted node once its unfinished task is stuck after the reboot ended",
+				func(state ec2types.ReplaceRootVolumeTaskState) {
+					setRebooting(karpv1.RebootReasonSucceeded, metav1.ConditionFalse)
+					rebootingSince(clk.Now().Add(-rootvolume.StuckTimeout + time.Minute))
+					t := task(newStandardAMI, state, "token")
+					t.CompleteTime = time.Time{}
+					addTask(t)
+					expectInProgress(fmt.Sprintf("is %s", state))
+					clk.Step(time.Minute)
+					expectFallback(cloudprovider.InPlaceGatePreviousAttemptFailed)
+				},
+				Entry("pending", ec2types.ReplaceRootVolumeTaskStatePending),
+				Entry("in-progress", ec2types.ReplaceRootVolumeTaskStateInProgress),
+				Entry("failing", ec2types.ReplaceRootVolumeTaskStateFailing),
+				Entry("an unknown state", ec2types.ReplaceRootVolumeTaskState("paused")),
+			)
+			It("should not replace a node whose stuck task left it on the target image", func() {
+				setRebooting(karpv1.RebootReasonSucceeded, metav1.ConditionFalse)
+				rebootingSince(clk.Now().Add(-rootvolume.StuckTimeout))
+				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")
+				t.CompleteTime = time.Time{}
+				addTask(t)
+				useInstanceType("m5.large", newStandardAMI)
+				apply()
+				Expect(driftStatus()).To(Equal(corecloudprovider.NotDrifted))
+			})
+			It("should keep waiting on an unfinished task while rebooting, however long ago the reboot started", func() {
+				setRebooting(karpv1.RebootReasonIssued, metav1.ConditionTrue)
+				rebootingSince(clk.Now().Add(-2 * rootvolume.StuckTimeout))
+				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")
+				t.CompleteTime = time.Time{}
+				addTask(t)
+				expectInProgress("is in-progress")
+			})
 			It("should report the swap in progress instead of replacing on static drift while the task runs", func() {
 				setRebooting(karpv1.RebootReasonSucceeded, metav1.ConditionFalse)
 				t := task(newStandardAMI, ec2types.ReplaceRootVolumeTaskStateInProgress, "token")

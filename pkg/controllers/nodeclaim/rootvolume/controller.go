@@ -53,7 +53,8 @@ const ImageIDWindow = awscache.RootVolumeTasksTTL
 
 // Controller sets status.imageID from Karpenter's replace root volume task, since a swap changes the image without a
 // relaunch. It also fails a reboot as soon as its task is failing-detached, about 30 minutes before EC2 fails it,
-// because the instance is unreachable from then on.
+// because the instance is unreachable from then on. It stops polling a task that is still unfinished
+// rootvolume.StuckTimeout after the reboot ended.
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
@@ -95,6 +96,13 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *karpv1.NodeClaim)
 	}
 	if detachedWhileRebooting(nodeClaim, task) {
 		return reconcile.Result{}, c.failReboot(ctx, nodeClaim, task)
+	}
+	if rootvolume.Stuck(nodeClaim, task, c.clk.Now()) {
+		// Drift treats the task as failed, so a still drifted node is replaced instead of held. A later NodeClaim event
+		// reads the task again, in case it finishes after all.
+		c.recorder.Publish(cloudproviderevents.NodeClaimRootVolumeReplacementStuck(nodeClaim, task.ID, string(task.State)))
+		log.FromContext(ctx).WithValues("task-id", task.ID, "task-state", task.State, "image-id", task.ImageID).Info("stopped waiting on a replace root volume task that hasn't finished since the reboot ended")
+		return reconcile.Result{}, nil
 	}
 	if !task.Terminal() {
 		return reconcile.Result{RequeueAfter: PollInterval}, nil

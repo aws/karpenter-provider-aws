@@ -43,6 +43,22 @@ func TaskMatters(nodeClaim *karpv1.NodeClaim) bool {
 	return rebooting != nil && (rebooting.IsTrue() || nodeClaim.StatusConditions().Get(karpv1.ConditionTypeDrifted).IsTrue())
 }
 
+// StuckTimeout is how long Karpenter waits on an unfinished task once the reboot that created it ended. A swap finishes
+// in minutes and EC2 fails a task that detached the root volume in about 30 minutes, so a task still unfinished this
+// long after the node came back isn't expected to finish.
+const StuckTimeout = 2 * time.Hour
+
+// Stuck reports whether the task is still unfinished StuckTimeout after the NodeClaim's reboot ended. The clock starts
+// when the reboot ended because EC2 may not report a task's start time. While the NodeClaim is rebooting, the reboot
+// lifecycle's deadlines bound the wait instead.
+func Stuck(nodeClaim *karpv1.NodeClaim, task *Task, now time.Time) bool {
+	if task == nil || task.Terminal() {
+		return false
+	}
+	rebooting := nodeClaim.StatusConditions().Get(karpv1.ConditionTypeRebooting)
+	return rebooting.IsFalse() && now.Sub(rebooting.LastTransitionTime.Time) >= StuckTimeout
+}
+
 type Task struct {
 	ID         string
 	InstanceID string
