@@ -147,10 +147,11 @@ default. New DRA driver gates must be added to $gates.
 {{- define "karpenter.dra" -}}
 {{- $settings := .Values.settings -}}
 {{- $gates := list "draNVIDIAGPU" "draEFA" -}}
+{{- $awsGates := $settings.awsFeatureGates | default dict -}}
 {{- if $settings.enableDRA -}}
 {{- $set := list -}}
 {{- range $gates -}}
-{{- if not (kindIs "invalid" (index $settings.awsFeatureGates .)) -}}
+{{- if not (kindIs "invalid" (index $awsGates .)) -}}
 {{- $set = append $set (printf "settings.awsFeatureGates.%s" .) -}}
 {{- end -}}
 {{- end -}}
@@ -164,7 +165,7 @@ default. New DRA driver gates must be added to $gates.
 {{- $resolved := dict -}}
 {{- $anyGate := false -}}
 {{- range $gates -}}
-{{- $enabled := or $settings.enableDRA (index $settings.awsFeatureGates . | default false) -}}
+{{- $enabled := or $settings.enableDRA (index $awsGates . | default false) -}}
 {{- $_ := set $resolved . $enabled -}}
 {{- $anyGate = or $anyGate $enabled -}}
 {{- end -}}
