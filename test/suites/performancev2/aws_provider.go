@@ -96,8 +96,8 @@ func AWS(c env.Clients) *perf.Provider {
 		},
 		// Real AWS consolidation can outlast the scenarios' 20m wait.
 		TimeoutScale: 1.5,
-		Metrics:      []perf.Metric{AWSAPICalls},
-		Capture:      []string{"aws_sdk_go_"},
+		Metrics:      append([]perf.Metric{AWSAPICalls}, APIUsageMetrics...),
+		Capture:      []string{"aws_sdk_go_", "kwok_ec2_", "karpenter_aws_api_"},
 		ReproEnv:     []string{"CLUSTER_NAME", "KARPENTER_NAMESPACE"},
 		Levels:       Levels(),
 	}
@@ -129,6 +129,22 @@ func Levels() perf.Levels {
 		"nodepools/startup": {
 			perf.StartupSeconds.Experimental(16.2), perf.HeapMB.Experimental(116.7),
 		},
+		// apiusage: about 4x the highest of 3 tier-xl baselines (proof in the PR), per node for scaleOut and scaleIn and
+		// per minute for steady. Actions with no calls in a phase get a small floor, so a call that newly appears on a
+		// per-node path, such as one DescribeCapacityReservations per NodeClaim, breaches.
+		"apiusage/scaleOut": apiUsageGates(map[string]float64{
+			"ec2_calls": 5, "CreateFleet": 0.6, "CreateLaunchTemplate": 1.6, "CreateTags": 1, "DescribeInstances": 1.5,
+			"DescribeCapacityReservations": 0.5, "TerminateInstances": 0.5,
+		}),
+		"apiusage/steady": apiUsageGates(map[string]float64{
+			"ec2_calls": 40, "CreateTags": 6.5, "DeleteLaunchTemplate": 4, "DescribeImages": 6, "DescribeInstances": 15,
+			"DescribeLaunchTemplates": 2, "DescribeSecurityGroups": 4, "DescribeSubnets": 4,
+			"DescribeCapacityReservations": 1, "CreateFleet": 1, "TerminateInstances": 1,
+		}),
+		"apiusage/scaleIn": apiUsageGates(map[string]float64{
+			"ec2_calls": 14, "DescribeInstances": 11, "TerminateInstances": 0.5, "DescribeImages": 1,
+			"DescribeSecurityGroups": 1, "DescribeSubnets": 1, "DescribeCapacityReservations": 0.5, "CreateFleet": 0.5,
+		}),
 		"topology/scaleOut": {
 			perf.PodReady.P95.Experimental(87), perf.PodReady.P99.Experimental(102), perf.PodReady.Max.Experimental(104),
 			perf.Nodes.Experimental(675), perf.HeapMB.Experimental(565.6), perf.CPUCores.Experimental(1.949),
