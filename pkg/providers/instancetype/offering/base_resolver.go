@@ -17,6 +17,7 @@ package offering
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -227,11 +228,7 @@ func newCacheKeyBuilder(nodeClass NodeClass, zoneInfo []v1.ZoneInfo, shiftedZone
 }
 
 func (b *cacheKeyBuilder) cacheKeyFromInstanceType(it *cloudprovider.InstanceType) string {
-	zonesHash, _ := hashstructure.Hash(
-		it.Requirements.Get(corev1.LabelTopologyZone).Values(),
-		hashstructure.FormatV2,
-		&hashstructure.HashOptions{SlicesAsSets: true},
-	)
+	zonesHash := unorderedHash(it.Requirements.Get(corev1.LabelTopologyZone).Values())
 
 	capacityTypes := it.Requirements.Get(karpv1.CapacityTypeLabelKey).Values()
 	var capacityTypesHash uint64
@@ -246,7 +243,38 @@ func (b *cacheKeyBuilder) cacheKeyFromInstanceType(it *cloudprovider.InstanceTyp
 			&hashstructure.HashOptions{SlicesAsSets: true},
 		)
 	}
-	return fmt.Sprintf("%s-%016x-%016x-%s", it.Name, zonesHash, capacityTypesHash, b.baseSuffix)
+	var sb strings.Builder
+	sb.Grow(len(it.Name) + 2*17 + 1 + len(b.baseSuffix))
+	sb.WriteString(it.Name)
+	writeHash(&sb, zonesHash)
+	writeHash(&sb, capacityTypesHash)
+	sb.WriteByte('-')
+	sb.WriteString(b.baseSuffix)
+	return sb.String()
+}
+
+func unorderedHash(values []string) uint64 {
+	var h uint64
+	for _, v := range values {
+		f := uint64(14695981039346656037)
+		for i := 0; i < len(v); i++ {
+			f ^= uint64(v[i])
+			f *= 1099511628211
+		}
+		h ^= f
+	}
+	return h
+}
+
+func writeHash(sb *strings.Builder, h uint64) {
+	var buf [17]byte
+	buf[0] = '-'
+	const digits = "0123456789abcdef"
+	for i := 16; i > 0; i-- {
+		buf[i] = digits[h&0xf]
+		h >>= 4
+	}
+	sb.Write(buf[:])
 }
 
 func capacityTypesKeyFor(capacityTypes []string) (capacityTypesKey, bool) {
