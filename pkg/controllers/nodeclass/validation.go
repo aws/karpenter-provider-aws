@@ -38,6 +38,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -486,9 +487,9 @@ func (v *Validation) validateRunInstancesAuthorization(
 			return reconcile.Result{}, nil
 		}
 		if !awserrors.IsUnauthorizedOperationError(err) {
-			// A retried type can fail for reasons of its own, for example it is not offered in the subnet zones.
-			// Skip it and keep the denial of the first type, unless the error calls for a requeue.
-			if i > 0 && !isRequeueRunInstancesError(err) {
+			// A retried type can be unsupported on its own, for example when it is not offered in the subnet zones.
+			// Skip it and keep the denial of the first type. Any other error is handled as usual, so it is not cached.
+			if i > 0 && isUnsupportedError(err) {
 				log.FromContext(ctx).V(1).WithValues("instance-type", instanceType).Info("skipping instance type in ec2:RunInstances dry run", "error", err.Error())
 				continue
 			}
@@ -568,10 +569,9 @@ func (v *Validation) handleRunInstancesError(
 	return reconcile.Result{}, fmt.Errorf("validating ec2:RunInstances authorization, %w", err)
 }
 
-// isRequeueRunInstancesError reports errors that handleRunInstancesError answers with a requeue.
-func isRequeueRunInstancesError(err error) bool {
-	return awserrors.IsLaunchTemplateNotFound(err) || awserrors.IsInstanceProfileNotFound(err) ||
-		awserrors.IsRateLimitedError(err) || awserrors.IsServerError(err)
+func isUnsupportedError(err error) bool {
+	apiErr, ok := lo.ErrorsAs[smithy.APIError](err)
+	return ok && apiErr.ErrorCode() == "Unsupported"
 }
 
 // getRunInstancesCandidates returns the instance types to dry run, cheapest first: the one in the launch template,
@@ -579,6 +579,11 @@ func isRequeueRunInstancesError(err error) bool {
 func getRunInstancesCandidates(nodeClass *v1.EC2NodeClass, launchTemplate *launchtemplate.LaunchTemplate, instanceTypes []*cloudprovider.InstanceType) []string {
 	first := launchTemplate.InstanceTypes[0].Name
 	candidates := []string{first}
+	// With volumeSize expressions each type gets its own block device mappings, so the template of the first
+	// type would not show what a policy does with the volumes of another one.
+	if nodeClass.HasVolumeSizeExpressions() {
+		return candidates
+	}
 	sameAMI := sets.New(lo.Map(amifamily.MapToInstanceTypes(instanceTypes, nodeClass.Status.AMIs)[launchTemplate.ImageID], func(it *cloudprovider.InstanceType, _ int) string {
 		return it.Name
 	})...)

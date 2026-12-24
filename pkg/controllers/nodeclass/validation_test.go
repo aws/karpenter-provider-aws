@@ -1009,6 +1009,39 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 				Expect(result.Requeue).To(BeTrue())
 				Expect(awsEnv.ValidationCache.Items()).To(BeEmpty())
 			})
+			It("should return an error without caching a denial when a retried instance type fails unexpectedly", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				denyingAPI.failed = func(it string) error {
+					if it != string(ec2types.InstanceTypeT3Large) {
+						return fmt.Errorf("connection reset by peer")
+					}
+					return nil
+				}
+				ExpectApplied(ctx, env.Client, nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge), nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				awsEnv.ValidationCache.Flush()
+				_, err := reconciler.Reconcile(ctx, nodeClass)
+				Expect(err).To(MatchError(ContainSubstring("connection reset by peer")))
+				Expect(awsEnv.ValidationCache.Items()).To(BeEmpty())
+			})
+			It("should only check the first instance type when the NodeClass has volumeSize expressions", func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+					FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+				}))
+				nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
+					DeviceName: aws.String("/dev/xvda"),
+					RootVolume: true,
+					EBS:        &v1.BlockDevice{VolumeSize: aws.String("vcpus * 50")},
+				}}
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				validate(nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge))
+				condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+				Expect(condition.IsFalse()).To(BeTrue())
+				Expect(condition.Reason).To(Equal(nodeclass.ConditionReasonRunInstancesAuthFailed))
+				Expect(lo.Uniq(denyingAPI.tried)).To(Equal([]string{string(ec2types.InstanceTypeT3Large)}))
+				Expect(recorder.Events).To(BeEmpty())
+			})
 			It("should not try other instance types when the error is not an authorization error", func() {
 				denyingAPI.denied = func(string) bool { return false }
 				ExpectApplied(ctx, env.Client, nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Large), nodeClass)
