@@ -1,11 +1,12 @@
 ## Examples
 
-Checkout example Provisioner and workload specs to demo with Karpenter.
+Checkout example NodePool, EC2NodeClass and workload specs to demo with Karpenter.
 
 ## Usage:
 
-Provisioner specs expect a `CLUSTER_NAME` environment variable to be set to your cluster name. You can use the following command to substitute the environment variable and `kubectl apply` to your cluster:
+The specs in `v1/` expect a `CLUSTER_NAME` environment variable to be set to your cluster name. Replace `my-cluster` with your cluster name, then use the following commands to substitute the environment variable and `kubectl apply` to your cluster:
 
 ```
-CLUSTER_NAME=<my-cluster-name> envsubst < provisioner/spot.yaml | kubectl apply -f -
+export CLUSTER_NAME=my-cluster
+envsubst '$CLUSTER_NAME' < v1/spot.yaml | kubectl apply -f -
 ```
