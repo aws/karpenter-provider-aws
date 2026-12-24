@@ -278,10 +278,17 @@ settings:
     # Setting this to true will enable Karpenter to manage pod-deletion-cost annotations on ReplicaSet pods on its nodes,
     # so that ReplicaSet scale-down prefers to remove pods from nodes Karpenter wants to consolidate.
     podDeletionCostManagement: false
+    # -- nodePoolDriftBackoff is ALPHA and is disabled by default.
+    # Setting this to true makes Karpenter back off drift disruption for a NodePool after its drift replacements fail.
+    nodePoolDriftBackoff: false
     # -- inPlaceDrift is ALPHA and is disabled by default.
     # Setting this to true lets disruption resolve drift in place when the cloud provider supports it, such as with the
     # replaceRootVolume AWS feature gate.
     inPlaceDrift: false
+    # -- podOverheadDoubleCounting is ALPHA, TEMPORARY and disabled by default.
+    # Setting this to true counts RuntimeClass pod overhead twice on Kubernetes 1.36 and 1.37, matching kube-scheduler and
+    # the kubelet there (kubernetes/kubernetes#143257). Only enable it on 1.36/1.37 releases without the fix.
+    podOverheadDoubleCounting: false
   # -- AWS-specific Feature Gate configuration values.
   awsFeatureGates:
     # -- nodeClassCEL is ALPHA and is disabled by default.

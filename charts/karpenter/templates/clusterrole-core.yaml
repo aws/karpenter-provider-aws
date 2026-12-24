@@ -70,7 +70,7 @@ rules:
   # naming an apiGroup the cluster doesn't serve is inert, so this needs no chart conditional and
   # can't be forgotten when the feature is switched on.
   - apiGroups: ["resource.k8s.io"]
-    resources: ["deviceclasses", "resourceclaims", "resourceslices"]
+    resources: ["deviceclasses", "resourceclaims", "resourceclaimtemplates", "resourceslices"]
     verbs: ["get", "list", "watch"]
   # Write
   - apiGroups: ["karpenter.sh"]
