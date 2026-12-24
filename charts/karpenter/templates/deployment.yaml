@@ -1,4 +1,5 @@
 {{- $dra := include "karpenter.dra" . | fromJson }}
+{{- $awsGates := .Values.settings.awsFeatureGates | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -135,9 +136,9 @@ spec:
                   resource: limits.memory
           {{- end }}
             - name: FEATURE_GATES
-              value: "ReservedCapacity={{ .Values.settings.featureGates.reservedCapacity }},SpotToSpotConsolidation={{ .Values.settings.featureGates.spotToSpotConsolidation }},NodeRepair={{ .Values.settings.featureGates.nodeRepair }},NodeOverlay={{ .Values.settings.featureGates.nodeOverlay }},StaticCapacity={{ .Values.settings.featureGates.staticCapacity }},CapacityBuffer={{ .Values.settings.featureGates.capacityBuffer }},TerminateFirstDrift={{ .Values.settings.featureGates.terminateFirstDrift }},TerminateFirstRepair={{ .Values.settings.featureGates.terminateFirstRepair }},PodDeletionCostManagement={{ .Values.settings.featureGates.podDeletionCostManagement }},PredictionEnabled={{ .Values.settings.featureGates.predictionEnabled | default false }},NodePoolDriftBackoff={{ .Values.settings.featureGates.nodePoolDriftBackoff | default false }},InPlaceDrift={{ .Values.settings.featureGates.inPlaceDrift | default false }},PodOverheadDoubleCounting={{ .Values.settings.featureGates.podOverheadDoubleCounting | default false }}"
+              value: "ReservedCapacity={{ .Values.settings.featureGates.reservedCapacity }},SpotToSpotConsolidation={{ .Values.settings.featureGates.spotToSpotConsolidation }},NodeRepair={{ .Values.settings.featureGates.nodeRepair }},NodeOverlay={{ .Values.settings.featureGates.nodeOverlay }},StaticCapacity={{ .Values.settings.featureGates.staticCapacity }},CapacityBuffer={{ .Values.settings.featureGates.capacityBuffer }},TerminateFirstDrift={{ .Values.settings.featureGates.terminateFirstDrift | default false }},TerminateFirstRepair={{ .Values.settings.featureGates.terminateFirstRepair | default false }},PodDeletionCostManagement={{ .Values.settings.featureGates.podDeletionCostManagement | default false }},PredictionEnabled={{ .Values.settings.featureGates.predictionEnabled | default false }},NodePoolDriftBackoff={{ .Values.settings.featureGates.nodePoolDriftBackoff | default false }},InPlaceDrift={{ .Values.settings.featureGates.inPlaceDrift | default false }},PodOverheadDoubleCounting={{ .Values.settings.featureGates.podOverheadDoubleCounting | default false }}"
             - name: AWS_FEATURE_GATES
-              value: "NodeClassCEL={{ .Values.settings.awsFeatureGates.nodeClassCEL }},DRANVIDIAGPU={{ $dra.draNVIDIAGPU }},DRAEFA={{ $dra.draEFA }},RebootForRepair={{ .Values.settings.awsFeatureGates.rebootForRepair }},ReservedCapacityMigration={{ .Values.settings.awsFeatureGates.reservedCapacityMigration | default false }},ReplaceRootVolume={{ .Values.settings.awsFeatureGates.replaceRootVolume | default false }}"
+              value: "NodeClassCEL={{ $awsGates.nodeClassCEL | default false }},DRANVIDIAGPU={{ $dra.draNVIDIAGPU }},DRAEFA={{ $dra.draEFA }},RebootForRepair={{ $awsGates.rebootForRepair | default false }},ReservedCapacityMigration={{ $awsGates.reservedCapacityMigration | default false }},ReplaceRootVolume={{ $awsGates.replaceRootVolume | default false }}"
           {{- with .Values.settings.batchMaxDuration }}
             - name: BATCH_MAX_DURATION
               value: "{{ tpl (toString .) $ }}"
