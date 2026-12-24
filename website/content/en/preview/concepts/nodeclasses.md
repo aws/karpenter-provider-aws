@@ -2164,3 +2164,5 @@ The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet
 | BlockDeviceMappingExpressionEvaluationFailed | A `volumeSize` expression fails to evaluate, or produces a size outside the range supported by the device's `volumeType`, for at least one known instance type. |
 
 If a NodeClass is not ready, NodePools that reference it through their `nodeClassRef` will not be considered for scheduling.
+
+Validation also dry runs `ec2:CreateLaunchTemplate`, `ec2:CreateFleet` and `ec2:RunInstances`. The `ec2:RunInstances` dry run uses the cheapest on-demand instance type that the NodePools allow. If a policy, such as a service control policy, denies that type, Karpenter checks up to two more types from other instance families. If one of them is allowed, validation succeeds and Karpenter emits a `RunInstancesDeniedForInstanceTypes` warning event on the EC2NodeClass. If all of them are denied, `ValidationSucceeded` is `False` with reason `RunInstancesAuthCheckFailed`. Keep NodePool requirements in line with your policies, for example by excluding instance sizes that a service control policy denies.
