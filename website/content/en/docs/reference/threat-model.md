@@ -29,13 +29,17 @@ A Cluster Developer has the ability to create pods via `Deployments`, `ReplicaSe
 
 ### Karpenter Controller
 
-Karpenter has permissions to create and manage cloud instances. Karpenter has Kubernetes API permissions to create, update, and remove nodes, as well as evict and delete pods. When the `PodDeletionCostManagement` [feature gate]({{<ref "settings#feature-gates" >}}) is enabled, Karpenter can also patch pods to manage their `controller.kubernetes.io/pod-deletion-cost` annotation. For a full list of the permissions, see the RBAC rules in the helm chart template. Karpenter also has AWS IAM permissions to create instances with IAM roles.
+Karpenter has permissions to create and manage cloud instances. Karpenter has Kubernetes API permissions to create, update, and remove nodes, as well as evict and delete pods. Additionally:
+- When the `PodDeletionCostManagement` [feature gate]({{<ref "settings#feature-gates" >}}) is enabled, Karpenter can also patch pods to manage their `controller.kubernetes.io/pod-deletion-cost` annotation.
+- When the `NodeRepair` feature gate is enabled and `--legacy-node-repair` is not set, Karpenter can also patch node status to set the `EC2StatusReady` condition.
 
-* [aggregate-clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.15.5/charts/karpenter/templates/aggregate-clusterrole.yaml)
-* [clusterrole-core.yaml](https://github.com/aws/karpenter/blob/v1.15.5/charts/karpenter/templates/clusterrole-core.yaml)
-* [clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.15.5/charts/karpenter/templates/clusterrole.yaml)
-* [rolebinding.yaml](https://github.com/aws/karpenter/blob/v1.15.5/charts/karpenter/templates/rolebinding.yaml)
-* [role.yaml](https://github.com/aws/karpenter/blob/v1.15.5/charts/karpenter/templates/role.yaml)
+For a full list of the permissions, see the RBAC rules in the helm chart template. Karpenter also has AWS IAM permissions to create instances with IAM roles.
+
+* [aggregate-clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.16.0/charts/karpenter/templates/aggregate-clusterrole.yaml)
+* [clusterrole-core.yaml](https://github.com/aws/karpenter/blob/v1.16.0/charts/karpenter/templates/clusterrole-core.yaml)
+* [clusterrole.yaml](https://github.com/aws/karpenter/blob/v1.16.0/charts/karpenter/templates/clusterrole.yaml)
+* [rolebinding.yaml](https://github.com/aws/karpenter/blob/v1.16.0/charts/karpenter/templates/rolebinding.yaml)
+* [role.yaml](https://github.com/aws/karpenter/blob/v1.16.0/charts/karpenter/templates/role.yaml)
 
 ## Assumptions
 
