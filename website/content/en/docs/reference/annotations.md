@@ -73,6 +73,18 @@ Karpenter sets this once it has tagged the NodeClaim's EC2 instance with the eks
 Values:
 - `true` — The instance has the eks:eks-cluster-name tag.
 
+### `karpenter.k8s.aws/capacity-reservation-migrated`
+
+Type: Annotation
+
+Example: `karpenter.k8s.aws/capacity-reservation-migrated: "cr-56fac701cc1951b03"`
+
+Used on: NodeClaim
+
+Stability Level: ALPHA
+
+With the ReservedCapacityMigration feature gate, Karpenter sets this to the capacity reservation it re-targets the NodeClaim's running instance at, and relabels the NodeClaim reserved only once EC2 covers the instance with that reservation. Instances re-targeted outside Karpenter don't have it and keep their labels.
+
 ### `karpenter.k8s.aws/ec2nodeclass-hash`
 
 Type: Annotation
@@ -181,6 +193,18 @@ Karpenter sets this to the version of the karpenter.sh/nodepool-hash algorithm. 
 
 Values:
 - `v3` — The current hash version.
+
+### `karpenter.sh/reboot-issued-at`
+
+Type: Annotation
+
+Example: `karpenter.sh/reboot-issued-at: "2026-11-05T02:26:51.650Z"`
+
+Used on: NodeClaim
+
+Stability Level: ALPHA
+
+Karpenter sets this to the time it issued a reboot and bounds recovery from it. Removed when the reboot fails; kept after it succeeds so re-initialization ignores DRA slices from before it.
 
 ### `karpenter.sh/reboot-pre-boot-id`
 

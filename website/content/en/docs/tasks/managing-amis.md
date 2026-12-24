@@ -56,6 +56,7 @@ Karpenter offers you various controls to ensure you don't take on too much risk 
 * [Pinning AMIs]({{< relref "#pinning-amis" >}}): If workloads require a particluar AMI, this control ensures that it is the only AMI used by Karpenter. This can be used in combination with [Testing AMIs]({{< relref "#testing-amis" >}}) where you lock down the AMI in production, but allow the newest AMIs in a test cluster while you test your workloads before upgrading production.
 * [Testing AMIs]({{< relref "#testing-amis" >}}): The safest way for ensuring that a new AMI doesn't break your workloads is to test it before putting it into production. This takes the most effort on your part, but most effectively models how your workloads will run in production, allowing you to catch issues ahead of time. Note that you can sometimes get different results from your test environment when you roll a new AMI into production, since issues like scale and other factors can elevate problems you might not see in test. Combining this with other controls like [Using Disruption Budgets]({{< relref "#using-disruption-budgets" >}}) can allow you to catch problems before they impact your whole cluster.
 * [Using Disruption Budgets]({{< relref "#using-disruption-budgets" >}}): This option can be used as a way of mitigating the scope of impact if a new AMI causes problems with your workloads. With Disruption budgets you can slow the pace of upgrades to nodes with new AMIs or make sure that upgrades only happen during selected dates and times (using `schedule`). This doesn't prevent a bad AMI from being deployed, but it allows you to control when nodes are upgraded, and gives you more time to respond to rollout issues.
+* [Updating AMIs In Place]({{< relref "#updating-amis-in-place" >}}): With `amiDriftAction: ReplaceRootVolume`, drifted nodes keep their instance and only their root volume is replaced from the new AMI. This keeps instance-store data and capacity reservations, at the cost of a longer pod outage per node, since no replacement is launched first.
 
 ### Pinning AMIs
 
@@ -152,6 +153,161 @@ You need to balance that with your desire to not risk breaking the workloads on 
 [Pod Disruption Budgets](https://kubernetes.io/docs/tasks/run-application/configure-pdb/#specifying-a-poddisruptionbudget) allow you to describe how much disruption an application can tolerate before it begins to become unhealthy. This is critical to configure for Karpenter, since Karpenter uses this information to determine if it can continue to replace nodes. Specifically, if replacing a node would cause a Pod Disruption Budget to be breached (for graceful forms of disruption e.g. Drift or Consolidation), Karpenter will not replace the node.
 
 In a scenario where a faulty AMI is rolling out and begins causing downtime to your applications, configuring Pod Disruption Budgets is critical since this will tell Karpenter that it must stop replacing nodes until your applications become healthy again. This prevents Karpenter from deploying the faulty AMI throughout your cluster, reduces the imact the AMI has on your production applications, and gives you manually intervene in the cluster to remediate the issue.
+
+## Updating AMIs In Place
+
+<i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Alpha]({{<ref "../reference/settings#aws-specific-feature-gates" >}})
+
+By default, AMI drift replaces each node: Karpenter launches a node from the new AMI, moves pods to it and terminates the old one.
+With [`amiDriftAction: ReplaceRootVolume`]({{< relref "../concepts/nodeclasses/#specamidriftaction" >}}), Karpenter instead keeps the instance and replaces only its root volume with one restored from the new AMI, using [EC2 root volume replacement](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/replace-root.html).
+The controls above still apply: the new AMI comes from the same `amiSelectorTerms`, and the reboots count against `Drifted` [disruption budgets]({{< relref "#node-disruption-budgets" >}}).
+
+### Choosing Between Replacing Nodes and Root Volumes
+
+|                                   | `ReplaceNode` (default)                                     | `ReplaceRootVolume`                                                                                   |
+|-----------------------------------|-------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
+| Instance                          | New instance, possibly a different instance type             | Same instance, with its instance-store volumes, other EBS volumes and capacity reservation             |
+| Pod outage                        | Short: the replacement launches first, so evicted pods can start right away | Longer: pods are drained, the instance reboots, and pods only schedule on the node again once it is `Ready` |
+| Spare capacity needed             | Yes, for the replacement                                    | No                                                                                                    |
+| NitroTPM state                    | New                                                         | Reset, so anything sealed to the TPM is lost                                                          |
+
+Choose `ReplaceRootVolume` when keeping the instance matters more than pod availability during the update, for example to keep instance-store data, a capacity reservation, or an instance type that may be hard to get back.
+Keep `ReplaceNode` when workloads need their replacement running before their node is drained.
+
+{{% alert title="Warning" color="warning" %}}
+Replacing the root volume resets the instance's NitroTPM state and generates new keys, so anything sealed to the TPM is lost.
+For example, a Bottlerocket node that encrypts its data volume with TPM-backed storage encryption can't unlock that volume after the swap.
+Bottlerocket AMIs otherwise work well with this policy: only the root volume is replaced, and the data volume keeps container images and state across the swap.
+{{% /alert %}}
+
+{{% alert title="Note" color="primary" %}}
+In-place updates don't check the AMI's Kubernetes version against the node's.
+Aliases resolve to AMIs for your cluster's Kubernetes version, so they never move a node to an older version.
+With other `amiSelectorTerms`, don't select an AMI with an older Kubernetes minor version than your nodes run; use `ReplaceNode` for that change.
+{{% /alert %}}
+
+### Enabling In-Place Updates
+
+1. Grant the controller role the [permissions for in-place updates]({{< relref "#permissions-for-in-place-updates" >}}).
+2. Enable both feature gates: `--feature-gates InPlaceDrift=true` and `--aws-feature-gates ReplaceRootVolume=true` (Helm: `settings.featureGates.inPlaceDrift: true` and `settings.awsFeatureGates.replaceRootVolume: true`).
+3. Set `amiDriftAction` on the EC2NodeClass:
+
+   ```yaml
+   apiVersion: karpenter.k8s.aws/v1
+   kind: EC2NodeClass
+   metadata:
+     name: default
+   spec:
+     amiDriftAction: ReplaceRootVolume
+     amiSelectorTerms:
+       - alias: al2023@v20240807
+   ```
+
+4. Check that the `InPlaceUpgradeAuthorized` condition is `True` and that the AMIs report `inPlaceUpgrade.supported: true`:
+
+   ```bash
+   kubectl get ec2nodeclass default -o jsonpath='{.status.conditions[?(@.type=="InPlaceUpgradeAuthorized")].status}{"\n"}{range .status.amis[*]}{.id}{"\t"}{.inPlaceUpgrade}{"\n"}{end}'
+   ```
+
+5. Roll out a new AMI as you would otherwise, for example by changing the pinned alias version. Drifted nodes are drained and rebooted onto the new AMI as the `Drifted` budget allows.
+
+### Which Nodes Are Updated In Place
+
+A drifted node has its root volume replaced only when every check below passes. Otherwise it is replaced as with `ReplaceNode`, and Karpenter records an `InPlaceUpgradeFallback` event on the NodeClaim naming the target AMI and the failed check, at most once an hour for each AMI and check.
+
+| Reason                   | Check                                                                                                                                       |
+|--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
+| `NotAMIOnlyDrift`        | AMI drift is the node's only drift.                                                                                                         |
+| `NoTargetAMI`            | The EC2NodeClass resolves an AMI a new node of the same instance type would launch with, so it has the node's architecture and variant (standard, NVIDIA or Neuron). |
+| `ProductCodes`           | The target AMI has no AWS Marketplace product codes. Reported per AMI in [`status.amis`]({{< relref "../concepts/nodeclasses/#statusamis" >}}). |
+| `SnapshotNotReadable`    | The account can create a volume from the target AMI's root snapshot. AMIs shared from another account need their snapshots shared too; launch permission on the AMI isn't enough. Reported per AMI in `status.amis`. |
+| `ChecksIncomplete`       | The target AMI's checks didn't stay `Unknown` for 15 minutes. See below.                                                                             |
+| The condition's reason   | The EC2NodeClass `InPlaceUpgradeAuthorized` condition isn't `False`, for example `DescribeReplaceRootVolumeTasksUnauthorized`.              |
+| `InstanceNotRunning`     | The instance is running.                                                                                                                    |
+| `BareMetal`              | The instance type isn't bare metal.                                                                                                         |
+| `InstanceProductCodes`   | The instance has no AWS Marketplace product codes.                                                                                          |
+| `BootMode`               | When the AMI requires `uefi` or `legacy-bios`, it matches the instance's current boot mode.                                                 |
+| `InstanceNitroTPM`       | When the instance has NitroTPM enabled, the AMI supports NitroTPM.                                                                          |
+| `ENA`                    | When the instance has ENA enabled, the AMI supports ENA.                                                                                    |
+| `SriovNet`               | When the instance uses enhanced networking with the Intel 82599 VF interface, the AMI supports it.                                          |
+| `UsageOperation`         | The AMI has the instance's billing information, such as `RunInstances` for Linux/UNIX on both.                                             |
+| `PreviousAttemptFailed`  | Karpenter's last replacement of the node's root volume, toward any AMI, didn't fail.                                                       |
+
+Drifted nodes wait, rather than being replaced, while:
+
+- The target AMI's checks haven't run yet, or report `Unknown` because a call such as `DescribeSnapshots` failed or was throttled. If they still can't complete after 15 minutes, the AMI reports `ChecksIncomplete` with a `message` naming the check, and drifted nodes are replaced.
+- The node's availability zone has an active zonal shift.
+
+The AMI checks run again every time Karpenter refreshes the EC2NodeClass AMIs, so an AMI moves back to `supported: true` once the problem is fixed.
+
+### What Happens During an Update
+
+1. Disruption selects the node within the `Drifted` budget, then taints and drains it, honoring Pod Disruption Budgets and the node's `terminationGracePeriod`. No replacement is launched.
+2. Karpenter checks the node again, since the EC2NodeClass or the instance may have changed during the drain.
+3. Karpenter creates a replace root volume task. EC2 restores a new root volume from the AMI, attaches it and reboots the instance.
+4. The node has 20 minutes from the start of the replacement to boot again and become `Ready`.
+
+The node counts against the `Drifted` [disruption budget]({{< relref "../concepts/disruption/#nodepool-disruption-budgets" >}}) from the drain until it is initialized again.
+While EC2 reports the task as unfinished, the NodeClaim keeps its `Drifted` condition and drift doesn't disrupt it again.
+
+| Outcome | What Karpenter does |
+|---------|---------------------|
+| The task succeeds and the node becomes `Ready`. | Updates the NodeClaim's `status.imageID` to the new AMI. EC2 deletes the replaced root volume. |
+| A check fails after the drain, or EC2 rejects the request. | Fails the reboot and replaces the drained node. It never falls back to a plain reboot. The NodeClaim's `RebootFailed` event names the cause after `replacing root volume`, as listed below. |
+| The replacement can't start within 5 minutes of the drain, for example because EC2 keeps throttling it. | Fails the reboot and replaces the drained node. |
+| The node doesn't become `Ready` within 20 minutes. | Deletes the NodeClaim, so the node is replaced. A task EC2 leaves `pending`, for example when the controller role can't use the AMI's KMS key, ends the same way. Nodes that use [`instanceStorePolicy: RAID0`]({{< relref "../concepts/nodeclasses/#specinstancestorepolicy" >}}) on older AL2023 AMIs can hit this; see [Node doesn't become Ready after its root volume is replaced]({{<ref "../troubleshooting#node-doesnt-become-ready-after-its-root-volume-is-replaced" >}}). |
+| The task fails and the instance boots its original root volume. | Replaces the node through drift (`PreviousAttemptFailed`). |
+| The task fails after EC2 detached the root volume (`failing-detached`). | The instance is unreachable until EC2 fails the task, about 30 minutes later. Karpenter replaces the node as soon as EC2 reports `failing-detached` and records a `RootVolumeReplacementDetached` event. EC2 reattaches the original root volume with `DeleteOnTermination` set to `false`, so it is left behind; see [Root volume left behind after a failed replacement]({{<ref "../troubleshooting#root-volume-left-behind-after-a-failed-replacement" >}}). |
+| The task is still unfinished 2 hours after the reboot ended. | Records a `RootVolumeReplacementStuck` event and treats the task as failed, so a node that is still drifted is replaced. Its original root volume may be left behind. |
+
+The cause in a `RebootFailed` event is one of:
+
+- `NoLongerDrifted`: the node is no longer drifted, for example because the EC2NodeClass was reverted.
+- `NodeClassNotFound`: the EC2NodeClass was deleted.
+- `ReplaceNodeAction`: the action was switched to `ReplaceNode`, or a feature gate was disabled, after the drain.
+- The reason of a check that now fails, from the table above.
+- `PreviousAttemptFailed` or `RootVolumeDetached`: this replacement's task failed.
+- `CreateReplaceRootVolumeTaskUnauthorized`, `CreateTagsUnauthorized` or `DescribeReplaceRootVolumeTasksUnauthorized`: the controller role is missing a [permission]({{< relref "#permissions-for-in-place-updates" >}}).
+- EC2's error code, when EC2 rejects the request for another reason.
+
+### Permissions for In-Place Updates
+
+The statements from [`AllowScopedReplaceRootVolume`]({{<ref "../reference/cloudformation#allowscopedreplacerootvolume" >}}) through `AllowScopedReplaceRootVolumeTaskTagging`, and `DescribeReplaceRootVolumeTasks` and `DescribeSnapshots` in [`AllowRegionalReadActions`]({{<ref "../reference/cloudformation#allowregionalreadactions" >}}), grant what in-place updates need.
+Karpenter tags each replace root volume task, and the new root volume, like the instances it launches, so IAM policies can scope them by the same tags.
+
+| Permission | Used to | When it is missing |
+|------------|---------|--------------------|
+| `ec2:CreateReplaceRootVolumeTask` | Start each replacement. | Karpenter doesn't dry run this call, since that would need a running instance. The real call after the drain is denied, the reboot fails with `CreateReplaceRootVolumeTaskUnauthorized`, and the node is replaced. Each node drifting to a new AMI repeats this until the permission is granted. |
+| `ec2:CreateTags` for `CreateReplaceRootVolumeTask` | Tag the task and the new root volume on create. | As above, with `CreateTagsUnauthorized`. |
+| `ec2:DescribeReplaceRootVolumeTasks` | Follow each replacement to its outcome. | `InPlaceUpgradeAuthorized` is `False` and drifted nodes are replaced. When a real call is denied, drifted nodes Karpenter is tracking are replaced too, including a node whose root volume is being replaced, and Karpenter calls it again after 5 minutes. |
+| `ec2:DescribeSnapshots` | Find AMIs whose root snapshot the account can't read, before draining any node. | AMIs report `Unknown` with the message `not authorized to call ec2:DescribeSnapshots`, then `ChecksIncomplete` after 15 minutes, so drifted nodes are replaced. |
+
+AMIs whose root snapshot is encrypted with a customer managed KMS key also need the controller role to be allowed to use that key, as launching from them does; see the key policy in [Node terminates before ready on failed encrypted EBS volume]({{<ref "../troubleshooting#node-terminates-before-ready-on-failed-encrypted-ebs-volume" >}}).
+Without it, EC2 accepts the task but leaves it `pending`: the instance doesn't reboot, neither `InPlaceUpgradeAuthorized` nor the AMI checks report it, and the drained node is replaced when it isn't `Ready` 20 minutes after the replacement started.
+AMIs encrypted with the AWS managed key `aws/ebs` need nothing more.
+
+Karpenter reports whether it may replace root volumes in the EC2NodeClass `InPlaceUpgradeAuthorized` [status condition]({{< relref "../concepts/nodeclasses/#statusconditions" >}}), from a `DryRun` call to `DescribeReplaceRootVolumeTasks`.
+The condition isn't part of `Ready`, so a missing permission never blocks launches.
+Only `False` stops in-place updates, including for a drained node whose reboot was already committed.
+
+- `True`: the dry run passed. Karpenter makes this call once every 30 minutes, shared by every EC2NodeClass, and with no instance.
+- `False`: the dry run was denied. The `reason` and `message` name the call, for example `DescribeReplaceRootVolumeTasksUnauthorized`.
+- `Unknown`: the dry run couldn't complete (`DryRunFailed`) and is retried after a minute, or dry runs are disabled with `--disable-dry-run` (`DryRunDisabled`).
+
+### Monitoring In-Place Updates
+
+| Event | Object | Meaning |
+|-------|--------|---------|
+| `InPlaceUpgradeInactive` | EC2NodeClass | `amiDriftAction` is `ReplaceRootVolume` but a feature gate is disabled, so drifted nodes are replaced. Recorded at most hourly. |
+| `InPlaceUpgradeFallback` | NodeClaim | A drifted node is replaced instead of having its root volume replaced. Names the target AMI and the failed check. |
+| `RebootFailed` | NodeClaim | A committed replacement failed, so the drained node is replaced. Names the cause. |
+| `RootVolumeReplacementDetached` | NodeClaim | The task left the instance without a root volume, so the node is replaced. |
+| `RootVolumeReplacementStuck` | NodeClaim | The task is still unfinished 2 hours after the reboot ended, so Karpenter treats it as failed. |
+
+In the [metrics reference]({{<ref "../reference/metrics" >}}), `karpenter_cloudprovider_root_volume_replacement_tasks_total` and `karpenter_cloudprovider_root_volume_replacement_task_duration_seconds` count replace root volume tasks and their durations by `outcome` (`succeeded`, `failed`, `failed_detached`).
+`karpenter_nodes_reboots_total` and `karpenter_nodes_reboot_recovery_duration_seconds` with `reason="drifted"` count the reboots and how long nodes took to rejoin.
+
+If nodes are replaced when you expect their root volume to be replaced, see [Troubleshooting]({{<ref "../troubleshooting#nodes-are-replaced-instead-of-having-their-root-volume-replaced-with-snapshotnotreadable" >}}).
 
 ## Follow-up
 
