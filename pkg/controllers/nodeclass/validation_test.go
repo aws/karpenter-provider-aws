@@ -520,6 +520,48 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 				MaxPods: lo.ToPtr(intstr.FromString("0 - 1")),
 			})),
 		)
+		DescribeTable("should keep the CEL failure reason and message stable across reconciles",
+			func(kubelet v1.ParsedKubeletConfig, volumeSize, reason, detail, instanceType string) {
+				catalog, err := awsEnv.EC2API.DescribeInstanceTypes(ctx, &ec2.DescribeInstanceTypesInput{})
+				Expect(err).NotTo(HaveOccurred())
+				awsEnv.EC2API.DescribeInstanceTypesOutput.Set(&ec2.DescribeInstanceTypesOutput{
+					InstanceTypes: lo.Filter(catalog.InstanceTypes, func(info ec2types.InstanceTypeInfo, _ int) bool {
+						return info.InstanceType == "m5.large" || info.InstanceType == "m5.xlarge" || info.InstanceType == "p5.48xlarge"
+					}),
+				})
+				Expect(awsEnv.InstanceTypesProvider.UpdateInstanceTypes(ctx)).To(Succeed())
+				nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(kubelet)
+				nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
+					DeviceName: aws.String("/dev/xvda"),
+					EBS:        &v1.BlockDevice{VolumeSize: aws.String(volumeSize)},
+				}}
+				ExpectApplied(ctx, env.Client, nodeClass)
+
+				validate := func() string {
+					GinkgoHelper()
+					ExpectObjectReconcileFailed(ctx, env.Client, controller, nodeClass)
+					nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+					condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+					Expect(condition.IsFalse()).To(BeTrue())
+					Expect(condition.Reason).To(Equal(reason))
+					return condition.Message
+				}
+				message := validate()
+				Expect(message).To(ContainSubstring(detail))
+				Expect(message).To(ContainSubstring("instance-type=" + instanceType))
+				for range 2 {
+					Expect(validate()).To(Equal(message))
+				}
+			},
+			Entry("only volumeSize fails", v1.ParsedKubeletConfig{}, "vcpus - vcpus",
+				nodeclass.ConditionReasonBlockDeviceMappingExpressionEvalFailed, "resolving blockDeviceMappings", "m5.large"),
+			Entry("volumeSize fails first but kubelet fails on other types", v1.ParsedKubeletConfig{
+				MaxPods: lo.ToPtr(intstr.FromString("vcpus == 2 ? 20 : -1")),
+			}, "vcpus == 2 ? 0 : 200", nodeclass.ConditionReasonKubeletExpressionEvalFailed, "resolving maxPods", "m5.xlarge"),
+			Entry("multiple kubelet resources fail", v1.ParsedKubeletConfig{
+				KubeReserved: map[string]string{"memory": "0 - vcpus", "cpu": "0 - vcpus"},
+			}, "vcpus * 10", nodeclass.ConditionReasonKubeletExpressionEvalFailed, "key=cpu", "m5.large"),
+		)
 		It("should succeed validation when all kubelet expressions are valid", func() {
 			nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
 				MaxPods:        lo.ToPtr(intstr.FromString("min(110, default_enis * (ips_per_eni - 1))")),
@@ -530,6 +572,31 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
 			nodeClass = ExpectExists(ctx, env.Client, nodeClass)
 			Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+		})
+		It("should validate and dry-run a NodePool when another instance type has an out-of-range volumeSize", func() {
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
+				DeviceName: aws.String("/dev/xvda"),
+				EBS:        &v1.BlockDevice{VolumeSize: aws.String("vcpus * 100"), VolumeType: aws.String("gp2")},
+			}}
+			nodePool := coretest.NodePool(karpv1.NodePool{Spec: karpv1.NodePoolSpec{Template: karpv1.NodeClaimTemplate{
+				Spec: karpv1.NodeClaimTemplateSpec{
+					Requirements: []karpv1.NodeSelectorRequirementWithMinValues{{
+						Key:      corev1.LabelInstanceTypeStable,
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{string(ec2types.InstanceTypeM5Large)},
+					}},
+					NodeClassRef: &karpv1.NodeClassReference{
+						Group: object.GVK(nodeClass).Group,
+						Kind:  object.GVK(nodeClass).Kind,
+						Name:  nodeClass.Name,
+					},
+				},
+			}}})
+			ExpectApplied(ctx, env.Client, nodeClass, nodePool)
+			ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+			nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+			Expect(nodeClass.StatusConditions().IsTrue(v1.ConditionTypeValidationSucceeded)).To(BeTrue())
+			Expect(awsEnv.EC2API.RunInstancesBehavior.CalledWithInput.Pop().InstanceType).To(Equal(ec2types.InstanceTypeM5Large))
 		})
 		It("should succeed validation of a volumeSize CEL expression when no NodePool references the NodeClass", func() {
 			// Without a NodePool, the launch template dry-run falls back to synthetic instance types. Those must carry the

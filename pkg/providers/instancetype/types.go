@@ -112,37 +112,9 @@ func (d *DefaultResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 			fmt.Errorf("resolving instance type, kubelet configuration was not parsed"),
 			"instance-type", info.InstanceType)
 	}
-	amiFamily := amifamily.GetAMIFamily(nodeClass.AMIFamily(), &amifamily.Options{})
-	// maxPods is resolved first so that kubeReserved/systemReserved expressions see the resolved maxPods value
-	// (per design: their max_pods reference is the resolved maxPods, whether from a static value, the maxPods
-	// expression, or the default). Fields come from the parsed open map rather than a typed struct.
-	maxPods, err := resolveMaxPods(ctx, d.celEnv, info, parsed.MaxPods, amiFamily, parsed.PodsPerCore, nodeClass.NetworkInterfaces())
+	resolved, err := resolveNodeClassExpressions(ctx, d.celEnv, info, nodeClass, parsed)
 	if err != nil {
-		return nil, serrors.Wrap(
-			fmt.Errorf("resolving maxPods, %w", err),
-			"instance-type", info.InstanceType)
-	}
-	kubeReserved, err := resolveResourceExpressions(ctx, d.celEnv, info, parsed.KubeReserved, amiFamily, maxPods, parsed.PodsPerCore, nodeClass.NetworkInterfaces())
-	if err != nil {
-		return nil, serrors.Wrap(
-			fmt.Errorf("resolving kubeReserved, %w", err),
-			"instance-type", info.InstanceType)
-	}
-	systemReserved, err := resolveResourceExpressions(ctx, d.celEnv, info, parsed.SystemReserved, amiFamily, maxPods, parsed.PodsPerCore, nodeClass.NetworkInterfaces())
-	if err != nil {
-		return nil, serrors.Wrap(
-			fmt.Errorf("resolving systemReserved, %w", err),
-			"instance-type", info.InstanceType)
-	}
-	// volumeSize CEL expressions are resolved through the same shared path the launch template resolver uses, so the
-	// ephemeral-storage capacity computed below matches the volume that's actually created.
-	blockDeviceMappings, err := amifamily.ResolveBlockDeviceMappings(ctx, d.celEnv, nodeClass.BlockDeviceMappings(), func() (kubeletcel.InstanceTypeVars, error) {
-		return buildCELVars(ctx, info, amiFamily, maxPods, parsed.PodsPerCore, nodeClass.NetworkInterfaces()), nil
-	})
-	if err != nil {
-		return nil, serrors.Wrap(
-			fmt.Errorf("resolving blockDeviceMappings, %w", err),
-			"instance-type", info.InstanceType)
+		return nil, err
 	}
 	return NewInstanceType(
 		ctx,
@@ -150,13 +122,13 @@ func (d *DefaultResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 		d.region,
 		zones,
 		nodeClass.ZoneInfo(),
-		blockDeviceMappings,
+		resolved.blockDeviceMappings,
 		nodeClass.InstanceStorePolicy(),
 		nodeClass.NetworkInterfaces(),
-		maxPods,
+		resolved.maxPods,
 		parsed.PodsPerCore,
-		kubeReserved,
-		systemReserved,
+		resolved.kubeReserved,
+		resolved.systemReserved,
 		parsed.EvictionHard,
 		parsed.EvictionSoft,
 		nodeClass.AMIFamily(),
@@ -166,44 +138,47 @@ func (d *DefaultResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 	), nil
 }
 
-// evaluateResourceExpressions validates the kubeReserved and systemReserved CEL expressions for the given
-// instance type, returning an error for the first expression that fails to evaluate or produces a negative value.
-func evaluateResourceExpressions(celEnv *kubeletcel.CELEnvironment, kc *v1.ParsedKubeletConfig, celVars kubeletcel.InstanceTypeVars, info ec2types.InstanceTypeInfo) error {
-	for _, resourceExpressions := range []struct {
-		field string
-		m     map[string]string
-	}{
-		{"kubeReserved", kc.KubeReserved},
-		{"systemReserved", kc.SystemReserved},
-	} {
-		for k, v := range resourceExpressions.m {
-			// Values that parse as valid Kubernetes resource quantities are used as-is, not evaluated.
-			if _, qErr := resource.ParseQuantity(v); qErr == nil {
-				continue
-			}
-			result, err := celEnv.EvaluateExpression(v, celVars)
-			if err != nil {
-				return serrors.Wrap(
-					fmt.Errorf("evaluating kubelet resource expression, %w", err),
-					"instance-type", info.InstanceType,
-					"field", resourceExpressions.field,
-					"key", k,
-					"expression", v,
-				)
-			}
-			if result < 0 {
-				return serrors.Wrap(
-					fmt.Errorf("kubelet resource expression evaluated to a negative value"),
-					"instance-type", info.InstanceType,
-					"field", resourceExpressions.field,
-					"key", k,
-					"expression", v,
-					"result", result,
-				)
-			}
-		}
+type resolvedNodeClass struct {
+	maxPods                      *int32
+	kubeReserved, systemReserved map[string]string
+	blockDeviceMappings          []*v1.BlockDeviceMapping
+}
+
+// resolveNodeClassExpressions keeps catalog validation and scheduling aligned on which instance types are usable.
+func resolveNodeClassExpressions(ctx context.Context, celEnv *kubeletcel.CELEnvironment, info ec2types.InstanceTypeInfo, nodeClass NodeClass, parsed *v1.ParsedKubeletConfig) (resolvedNodeClass, error) {
+	amiFamily := amifamily.GetAMIFamily(nodeClass.AMIFamily(), &amifamily.Options{})
+	// maxPods is resolved first so that kubeReserved/systemReserved expressions see the resolved maxPods value
+	// (per design: their max_pods reference is the resolved maxPods, whether from a static value, the maxPods
+	// expression, or the default). Fields come from the parsed open map rather than a typed struct.
+	maxPods, err := resolveMaxPods(ctx, celEnv, info, parsed.MaxPods, amiFamily, parsed.PodsPerCore, nodeClass.NetworkInterfaces())
+	if err != nil {
+		return resolvedNodeClass{}, serrors.Wrap(
+			fmt.Errorf("resolving maxPods, %w", err),
+			"instance-type", info.InstanceType)
 	}
-	return nil
+	kubeReserved, err := resolveResourceExpressions(ctx, celEnv, info, parsed.KubeReserved, amiFamily, maxPods, parsed.PodsPerCore, nodeClass.NetworkInterfaces())
+	if err != nil {
+		return resolvedNodeClass{}, serrors.Wrap(
+			fmt.Errorf("resolving kubeReserved, %w", err),
+			"instance-type", info.InstanceType)
+	}
+	systemReserved, err := resolveResourceExpressions(ctx, celEnv, info, parsed.SystemReserved, amiFamily, maxPods, parsed.PodsPerCore, nodeClass.NetworkInterfaces())
+	if err != nil {
+		return resolvedNodeClass{}, serrors.Wrap(
+			fmt.Errorf("resolving systemReserved, %w", err),
+			"instance-type", info.InstanceType)
+	}
+	// volumeSize CEL expressions are resolved through the same shared path the launch template resolver uses, so the
+	// ephemeral-storage capacity computed below matches the volume that's actually created.
+	blockDeviceMappings, err := amifamily.ResolveBlockDeviceMappings(ctx, celEnv, nodeClass.BlockDeviceMappings(), func() (kubeletcel.InstanceTypeVars, error) {
+		return buildCELVars(ctx, info, amiFamily, maxPods, parsed.PodsPerCore, nodeClass.NetworkInterfaces()), nil
+	})
+	if err != nil {
+		return resolvedNodeClass{}, serrors.Wrap(
+			fmt.Errorf("resolving blockDeviceMappings: %w: %w", ErrBlockDeviceMappingExpression, err),
+			"instance-type", info.InstanceType)
+	}
+	return resolvedNodeClass{maxPods: maxPods, kubeReserved: kubeReserved, systemReserved: systemReserved, blockDeviceMappings: blockDeviceMappings}, nil
 }
 
 // resolveMaxPods resolves the MaxPods IntOrString value to a concrete int32. If it's an integer, it's
@@ -238,7 +213,7 @@ func resolveMaxPods(ctx context.Context, celEnv *kubeletcel.CELEnvironment, info
 	}
 	if result < 0 || result > math.MaxInt32 {
 		return nil, serrors.Wrap(
-			fmt.Errorf("maxPods expression evaluated to a value outside the valid range [0, %d]", math.MaxInt32),
+			fmt.Errorf("maxPods expression evaluated to a value outside the valid range [0, %d]: %w", math.MaxInt32, kubeletcel.ErrInstanceTypeResolution),
 			"instance-type", info.InstanceType,
 			"expression", maxPods.StrVal,
 			"result", result,
@@ -260,7 +235,7 @@ func resolveResourceExpressions(ctx context.Context, celEnv *kubeletcel.CELEnvir
 			return err == nil
 		}), nil
 	}
-	return celEnv.ResolveResourceMap(ctx, resourceMap, func() (kubeletcel.InstanceTypeVars, error) {
+	return celEnv.ResolveResourceMap(resourceMap, func() (kubeletcel.InstanceTypeVars, error) {
 		return buildCELVars(ctx, info, amiFamily, maxPods, podsPerCore, networkInterfaces), nil
 	})
 }
