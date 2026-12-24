@@ -31,12 +31,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -80,6 +82,9 @@ const (
 // launchTemplateNotFoundRequeueAfter spaces out retries, since each creates a launch template
 const launchTemplateNotFoundRequeueAfter = 30 * time.Second
 
+// maxRunInstancesDryRunTypes caps the RunInstances dry runs when some instance types are denied.
+const maxRunInstancesDryRunTypes = 3
+
 var ValidationConditionMessages = map[string]string{
 	ConditionReasonCreateFleetAuthFailed:          "Controller isn't authorized to call ec2:CreateFleet",
 	ConditionReasonCreateLaunchTemplateAuthFailed: "Controller isn't authorized to call ec2:CreateLaunchTemplate",
@@ -97,6 +102,7 @@ type validationCacheEntry struct {
 type Validation struct {
 	kubeClient             client.Client
 	cloudProvider          cloudprovider.CloudProvider
+	recorder               events.Recorder
 	ec2api                 sdk.EC2API
 	amiResolver            amifamily.Resolver
 	instanceTypeProvider   instancetype.Provider
@@ -111,6 +117,7 @@ func NewValidationReconciler(
 	clk clock.Clock,
 	kubeClient client.Client,
 	cloudProvider cloudprovider.CloudProvider,
+	recorder events.Recorder,
 	ec2api sdk.EC2API,
 	amiResolver amifamily.Resolver,
 	instanceTypeProvider instancetype.Provider,
@@ -122,6 +129,7 @@ func NewValidationReconciler(
 	return &Validation{
 		kubeClient:             kubeClient,
 		cloudProvider:          cloudProvider,
+		recorder:               recorder,
 		ec2api:                 ec2api,
 		amiResolver:            amiResolver,
 		instanceTypeProvider:   instanceTypeProvider,
@@ -344,7 +352,7 @@ func (v *Validation) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 		return reconcile.Result{RequeueAfter: requeueAfterTime}, nil
 	}
 
-	launchTemplate, result, err := v.validateCreateLaunchTemplateAuthorization(ctx, nodeClass, nodeClaim, tags)
+	launchTemplate, instanceTypes, result, err := v.validateCreateLaunchTemplateAuthorization(ctx, nodeClass, nodeClaim, tags)
 	if err != nil || !lo.IsEmpty(result) {
 		return result, err
 	}
@@ -354,7 +362,7 @@ func (v *Validation) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 		return result, err
 	}
 
-	result, err = v.validateRunInstancesAuthorization(ctx, nodeClass, tags, launchTemplate)
+	result, err = v.validateRunInstancesAuthorization(ctx, nodeClass, tags, launchTemplate, instanceTypes)
 	if err != nil || !lo.IsEmpty(result) {
 		return result, err
 	}
@@ -383,17 +391,17 @@ func (v *Validation) validateCreateLaunchTemplateAuthorization(
 	nodeClass *v1.EC2NodeClass,
 	nodeClaim *karpv1.NodeClaim,
 	tags map[string]string,
-) (launchTemplate *launchtemplate.LaunchTemplate, result reconcile.Result, err error) {
+) (launchTemplate *launchtemplate.LaunchTemplate, instanceTypes []*cloudprovider.InstanceType, result reconcile.Result, err error) {
 	nodePools, err := nodepoolutils.ListManaged(ctx, v.kubeClient, v.cloudProvider, nodepoolutils.ForNodeClass(nodeClass))
 	if err != nil {
-		return nil, reconcile.Result{}, fmt.Errorf("listing nodepools for nodeclass, %w", err)
+		return nil, nil, reconcile.Result{}, fmt.Errorf("listing nodepools for nodeclass, %w", err)
 	}
-	instanceTypes, err := v.getPrioritizedInstanceTypes(ctx, nodeClass, nodePools)
+	instanceTypes, err = v.getPrioritizedInstanceTypes(ctx, nodeClass, nodePools)
 	if err != nil {
-		return nil, reconcile.Result{}, fmt.Errorf("generating options, %w", err)
+		return nil, nil, reconcile.Result{}, fmt.Errorf("generating options, %w", err)
 	}
 	if len(instanceTypes) == 0 {
-		return nil, reconcile.Result{}, fmt.Errorf("no compatible instance types found for nodeclass and its nodepools")
+		return nil, nil, reconcile.Result{}, fmt.Errorf("no compatible instance types found for nodeclass and its nodepools")
 	}
 	// pass 1 instance type in EnsureAll to only create 1 launch template
 	tenancyType := getTenancyType(nodePools)
@@ -401,28 +409,28 @@ func (v *Validation) validateCreateLaunchTemplateAuthorization(
 	launchTemplates, err := v.launchTemplateProvider.EnsureAll(ctx, nodeClass, nodeClaim, instanceTypes[:1], karpv1.CapacityTypeOnDemand, tags, string(tenancyType))
 	if err != nil {
 		if awserrors.IsRateLimitedError(err) || awserrors.IsServerError(err) {
-			return nil, reconcile.Result{Requeue: true}, nil
+			return nil, nil, reconcile.Result{Requeue: true}, nil
 		}
 		if awserrors.IsUserDataTooLarge(err) {
 			log.FromContext(ctx).Error(err, "ec2:CreateLaunchTemplate rejected the rendered user data as exceeding the size limit")
 			_, reasonMessage := awserrors.ToReasonMessage(err)
 			v.updateCacheOnFailure(nodeClass, tags, ConditionReasonUserDataTooLarge, reasonMessage)
-			return nil, reconcile.Result{RequeueAfter: requeueAfterTime}, nil
+			return nil, nil, reconcile.Result{RequeueAfter: requeueAfterTime}, nil
 		}
 		if awserrors.IgnoreUnauthorizedOperationError(err) != nil {
 			// We should only ever receive UnauthorizedOperation so if we receive any other error it would be an unexpected state
-			return nil, reconcile.Result{}, fmt.Errorf("validating ec2:CreateLaunchTemplate authorization, %w", err)
+			return nil, nil, reconcile.Result{}, fmt.Errorf("validating ec2:CreateLaunchTemplate authorization, %w", err)
 		}
 		log.FromContext(ctx).Error(err, "unauthorized to call ec2:CreateLaunchTemplate")
 		_, reasonMessage := awserrors.ToReasonMessage(err)
 		v.updateCacheOnFailure(nodeClass, tags, ConditionReasonCreateLaunchTemplateAuthFailed, reasonMessage)
-		return nil, reconcile.Result{RequeueAfter: requeueAfterTime}, nil
+		return nil, nil, reconcile.Result{RequeueAfter: requeueAfterTime}, nil
 	}
 	// this case should never occur as we ensure instance types are compatible with AMI
 	if len(launchTemplates) == 0 {
-		return nil, reconcile.Result{}, fmt.Errorf("no compatible launch templates created")
+		return nil, nil, reconcile.Result{}, fmt.Errorf("no compatible launch templates created")
 	}
-	return launchTemplates[0], reconcile.Result{}, nil
+	return launchTemplates[0], instanceTypes, reconcile.Result{}, nil
 }
 
 //nolint:staticcheck
@@ -461,14 +469,58 @@ func (v *Validation) validateRunInstancesAuthorization(
 	nodeClass *v1.EC2NodeClass,
 	tags map[string]string,
 	launchTemplate *launchtemplate.LaunchTemplate,
+	instanceTypes []*cloudprovider.InstanceType,
 ) (result reconcile.Result, err error) {
+	// A policy can deny only some instance types (for example an SCP that denies large sizes), and the
+	// UnauthorizedOperation error does not say which part of the request was denied. When the first type is
+	// denied, try a few more from other families before failing the whole NodeClass.
+	var deniedInstanceTypes []string
+	var firstDenialErr error
+	for i, instanceType := range getRunInstancesCandidates(nodeClass, launchTemplate, instanceTypes) {
+		err = v.dryRunRunInstances(ctx, nodeClass, tags, launchTemplate, instanceType)
+		if err == nil {
+			if len(deniedInstanceTypes) > 0 {
+				log.FromContext(ctx).WithValues("denied-instance-types", deniedInstanceTypes, "allowed-instance-type", instanceType).
+					Info("ec2:RunInstances dry run was denied for some instance types but allowed for another one")
+				v.recorder.Publish(RunInstancesDeniedForInstanceTypesEvent(nodeClass, deniedInstanceTypes, instanceType))
+			}
+			return reconcile.Result{}, nil
+		}
+		if !awserrors.IsUnauthorizedOperationError(err) {
+			// A retried type can be unsupported on its own, for example when it is not offered in the subnet zones.
+			// Skip it and keep the denial of the first type. Any other error is handled as usual, so it is not cached.
+			if i > 0 && isUnsupportedError(err) {
+				log.FromContext(ctx).V(1).WithValues("instance-type", instanceType).Info("skipping instance type in ec2:RunInstances dry run", "error", err.Error())
+				continue
+			}
+			return v.handleRunInstancesError(ctx, nodeClass, launchTemplate, err)
+		}
+		deniedInstanceTypes = append(deniedInstanceTypes, instanceType)
+		if firstDenialErr == nil {
+			firstDenialErr = err
+		}
+	}
+	log.FromContext(ctx).WithValues("instance-types", deniedInstanceTypes).Error(firstDenialErr, "unauthorized to call ec2:RunInstances")
+	_, reasonMessage := awserrors.ToReasonMessage(firstDenialErr)
+	v.updateCacheOnFailure(nodeClass, tags, ConditionReasonRunInstancesAuthFailed, reasonMessage)
+	return reconcile.Result{RequeueAfter: requeueAfterTime}, nil
+}
+
+// dryRunRunInstances returns nil when the dry run succeeds in any subnet, otherwise the error from the first subnet.
+func (v *Validation) dryRunRunInstances(
+	ctx context.Context,
+	nodeClass *v1.EC2NodeClass,
+	tags map[string]string,
+	launchTemplate *launchtemplate.LaunchTemplate,
+	instanceType string,
+) error {
 	// We use the first subnet's error to determine the outcome. Mixed-error scenarios across subnets
 	// are unlikely in practice since authorization policies are not subnet-specific, and transient
 	// failures on individual subnets are already handled by the early-exit-on-success pattern.
 	var firstSubnetErr error
 	for i, subnet := range nodeClass.Status.Subnets {
-		runInstancesInput := getRunInstancesInput(tags, launchTemplate, amifamily.ResolveNetworkInterfaces(nodeClass.Spec.NetworkInterfaces), &subnet)
-		if _, err = v.ec2api.RunInstances(ctx, runInstancesInput, func(o *ec2.Options) {
+		runInstancesInput := getRunInstancesInput(tags, launchTemplate, instanceType, amifamily.ResolveNetworkInterfaces(nodeClass.Spec.NetworkInterfaces), &subnet)
+		if _, err := v.ec2api.RunInstances(ctx, runInstancesInput, func(o *ec2.Options) {
 			// Adding NopRetryer to avoid aggressive retry when rate limited
 			o.Retryer = aws.NopRetryer{}
 		}); awserrors.IgnoreDryRunError(err) != nil {
@@ -477,16 +529,25 @@ func (v *Validation) validateRunInstancesAuthorization(
 			}
 		} else {
 			// if any of them succeed, we can exit early
-			return reconcile.Result{}, nil
+			return nil
 		}
 	}
+	return firstSubnetErr
+}
 
-	if awserrors.IsLaunchTemplateNotFound(firstSubnetErr) {
+//nolint:staticcheck
+func (v *Validation) handleRunInstancesError(
+	ctx context.Context,
+	nodeClass *v1.EC2NodeClass,
+	launchTemplate *launchtemplate.LaunchTemplate,
+	err error,
+) (reconcile.Result, error) {
+	if awserrors.IsLaunchTemplateNotFound(err) {
 		// Unlike a CreateFleet dry run, this one checks the template exists; drop it so the requeue creates another
 		v.launchTemplateProvider.InvalidateCache(ctx, launchTemplate.Name, launchTemplate.ID)
 		return reconcile.Result{RequeueAfter: launchTemplateNotFoundRequeueAfter}, nil
 	}
-	if awserrors.IsInstanceProfileNotFound(firstSubnetErr) {
+	if awserrors.IsInstanceProfileNotFound(err) {
 		// When spec.instanceProfile is explicitly set, surface the error for visibility but don't
 		// cache it — the profile may be created concurrently and could be an eventual consistency issue
 		if nodeClass.Spec.InstanceProfile != nil {
@@ -500,18 +561,49 @@ func (v *Validation) validateRunInstancesAuthorization(
 		// this means there is most likely an eventual consistency issue and we just need to requeue
 		return reconcile.Result{Requeue: true}, nil
 	}
-	if awserrors.IsRateLimitedError(firstSubnetErr) || awserrors.IsServerError(firstSubnetErr) {
+	if awserrors.IsRateLimitedError(err) || awserrors.IsServerError(err) {
 		return reconcile.Result{Requeue: true}, nil
 	}
-	if awserrors.IgnoreUnauthorizedOperationError(firstSubnetErr) != nil {
-		// Dry run should only ever return UnauthorizedOperation or DryRunOperation so if we receive any other error
-		// it would be an unexpected state
-		return reconcile.Result{}, fmt.Errorf("validating ec2:RunInstances authorization, %w", firstSubnetErr)
+	// Dry run should only ever return UnauthorizedOperation or DryRunOperation so if we receive any other error
+	// it would be an unexpected state
+	return reconcile.Result{}, fmt.Errorf("validating ec2:RunInstances authorization, %w", err)
+}
+
+func isUnsupportedError(err error) bool {
+	apiErr, ok := lo.ErrorsAs[smithy.APIError](err)
+	return ok && apiErr.ErrorCode() == "Unsupported"
+}
+
+// getRunInstancesCandidates returns the instance types to dry run, cheapest first: the one in the launch template,
+// then up to maxRunInstancesDryRunTypes-1 more that use the same AMI and come from other instance families.
+func getRunInstancesCandidates(nodeClass *v1.EC2NodeClass, launchTemplate *launchtemplate.LaunchTemplate, instanceTypes []*cloudprovider.InstanceType) []string {
+	first := launchTemplate.InstanceTypes[0].Name
+	candidates := []string{first}
+	// With volumeSize expressions each type gets its own block device mappings, so the template of the first
+	// type would not show what a policy does with the volumes of another one.
+	if nodeClass.HasVolumeSizeExpressions() {
+		return candidates
 	}
-	log.FromContext(ctx).Error(firstSubnetErr, "unauthorized to call ec2:RunInstances")
-	_, reasonMessage := awserrors.ToReasonMessage(firstSubnetErr)
-	v.updateCacheOnFailure(nodeClass, tags, ConditionReasonRunInstancesAuthFailed, reasonMessage)
-	return reconcile.Result{RequeueAfter: requeueAfterTime}, nil
+	sameAMI := sets.New(lo.Map(amifamily.MapToInstanceTypes(instanceTypes, nodeClass.Status.AMIs)[launchTemplate.ImageID], func(it *cloudprovider.InstanceType, _ int) string {
+		return it.Name
+	})...)
+	families := sets.New(instanceFamily(first))
+	for _, it := range instanceTypes {
+		if len(candidates) == maxRunInstancesDryRunTypes {
+			break
+		}
+		if !sameAMI.Has(it.Name) || families.Has(instanceFamily(it.Name)) {
+			continue
+		}
+		families.Insert(instanceFamily(it.Name))
+		candidates = append(candidates, it.Name)
+	}
+	return candidates
+}
+
+func instanceFamily(instanceType string) string {
+	family, _, _ := strings.Cut(instanceType, ".")
+	return family
 }
 
 func (*Validation) requiredConditions() []string {
@@ -558,6 +650,7 @@ func (v *Validation) clearCacheEntries(nodeClass *v1.EC2NodeClass) {
 func getRunInstancesInput(
 	tags map[string]string,
 	launchTemplate *launchtemplate.LaunchTemplate,
+	instanceType string,
 	networkInterfaces []*amifamily.ResolvedNetworkInterface,
 	subnet *v1.Subnet,
 ) *ec2.RunInstancesInput {
@@ -569,7 +662,7 @@ func getRunInstancesInput(
 			LaunchTemplateId: lo.ToPtr(launchTemplate.ID),
 			Version:          lo.ToPtr(launchTemplate.Version),
 		},
-		InstanceType:      ec2types.InstanceType(launchTemplate.InstanceTypes[0].Name),
+		InstanceType:      ec2types.InstanceType(instanceType),
 		NetworkInterfaces: getNetworkInterfacesInput(networkInterfaces, subnet),
 		TagSpecifications: []ec2types.TagSpecification{
 			{
@@ -645,7 +738,12 @@ func (v *Validation) getPrioritizedInstanceTypes(ctx context.Context, nodeClass 
 	}) {
 		compatibleInstanceTypes = v.getFallbackInstanceTypes(instanceTypes)
 	}
-	return getAMICompatibleInstanceTypes(compatibleInstanceTypes, nodeClass), nil
+	// The dry-run uses the first instance type, so pick the cheapest on-demand one, like a real launch would.
+	// Otherwise a policy that only allows some instance types (for example an SCP that denies large sizes) can
+	// fail validation for the whole NodeClass with a type that would never be launched.
+	return cloudprovider.InstanceTypes(getAMICompatibleInstanceTypes(compatibleInstanceTypes, nodeClass)).OrderByPrice(
+		scheduling.NewRequirements(scheduling.NewRequirement(karpv1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, karpv1.CapacityTypeOnDemand)),
+	), nil
 }
 
 func (v *Validation) getFallbackInstanceTypes(instanceTypes []*cloudprovider.InstanceType) []*cloudprovider.InstanceType {

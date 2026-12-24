@@ -15,8 +15,10 @@ limitations under the License.
 package nodeclass_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/awslabs/operatorpkg/object"
@@ -57,7 +59,7 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 	Context("Preconditions", func() {
 		var reconciler *nodeclass.Validation
 		BeforeEach(func() {
-			reconciler = nodeclass.NewValidationReconciler(env.Clock, env.Client, cloudProvider, awsEnv.EC2API, awsEnv.AMIResolver, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.ValidationCache, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			reconciler = nodeclass.NewValidationReconciler(env.Clock, env.Client, cloudProvider, events.NewRecorder(&record.FakeRecorder{}), awsEnv.EC2API, awsEnv.AMIResolver, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.ValidationCache, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			for _, cond := range []string{
 				v1.ConditionTypeAMIsReady,
 				v1.ConditionTypeInstanceProfileReady,
@@ -557,7 +559,7 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 		It("should requeue instead of marking the NodeClass invalid when the instance-type cache is transiently empty", func() {
 			// Simulate the instance-type cache not yet being hydrated (e.g. before the first UpdateInstanceTypes
 			// refresh completes on startup). A valid expression should not be terminally failed in this case.
-			reconciler := nodeclass.NewValidationReconciler(env.Clock, env.Client, cloudProvider, awsEnv.EC2API, awsEnv.AMIResolver, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.ValidationCache, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
+			reconciler := nodeclass.NewValidationReconciler(env.Clock, env.Client, cloudProvider, events.NewRecorder(&record.FakeRecorder{}), awsEnv.EC2API, awsEnv.AMIResolver, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.ValidationCache, awsEnv.CELEnvironment, options.FromContext(ctx).DisableDryRun)
 			for _, cond := range []string{
 				v1.ConditionTypeAMIsReady,
 				v1.ConditionTypeInstanceProfileReady,
@@ -891,6 +893,167 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeFalse())
 			})
 		})
+		Context("Instance Type Specific RunInstances Denies", func() {
+			var recorder *record.FakeRecorder
+			var denyingAPI *denyingEC2API
+			var reconciler *nodeclass.Validation
+
+			nodePoolWithInstanceTypes := func(instanceTypes ...ec2types.InstanceType) *karpv1.NodePool {
+				return coretest.NodePool(karpv1.NodePool{Spec: karpv1.NodePoolSpec{Template: karpv1.NodeClaimTemplate{
+					Spec: karpv1.NodeClaimTemplateSpec{
+						Requirements: []karpv1.NodeSelectorRequirementWithMinValues{
+							{
+								Key:      corev1.LabelInstanceTypeStable,
+								Operator: corev1.NodeSelectorOpIn,
+								Values:   lo.Map(instanceTypes, func(it ec2types.InstanceType, _ int) string { return string(it) }),
+							},
+						},
+						NodeClassRef: &karpv1.NodeClassReference{
+							Group: object.GVK(nodeClass).Group,
+							Kind:  object.GVK(nodeClass).Kind,
+							Name:  nodeClass.Name,
+						},
+					},
+				}}})
+			}
+			// validate runs the full controller to resolve the NodeClass status, then runs validation again
+			// with the EC2 API that denies some instance types.
+			validate := func(nodePool *karpv1.NodePool) {
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				awsEnv.ValidationCache.Flush()
+				denyingAPI.tried = nil
+				_, err := reconciler.Reconcile(ctx, nodeClass)
+				Expect(err).ToNot(HaveOccurred())
+			}
+			BeforeEach(func() {
+				recorder = record.NewFakeRecorder(10)
+				denyingAPI = &denyingEC2API{EC2API: awsEnv.EC2API}
+				reconciler = nodeclass.NewValidationReconciler(env.Clock, env.Client, cloudProvider, events.NewRecorder(recorder), denyingAPI, awsEnv.AMIResolver, awsEnv.InstanceTypesProvider, awsEnv.LaunchTemplateProvider, awsEnv.ValidationCache, awsEnv.CELEnvironment, false)
+			})
+
+			It("should pass and always check the cheapest type when a policy denies only large sizes", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasSuffix(it, ".metal") || strings.HasSuffix(it, ".32xlarge") }
+				nodePool := nodePoolWithInstanceTypes(ec2types.InstanceTypeM5Metal, ec2types.InstanceTypeM6idn32xlarge, ec2types.InstanceTypeM5Large)
+				for range 5 {
+					validate(nodePool)
+					Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+					Expect(lo.Uniq(denyingAPI.tried)).To(Equal([]string{string(ec2types.InstanceTypeM5Large)}))
+				}
+				Expect(recorder.Events).To(BeEmpty())
+			})
+			It("should pass with a warning event when the cheapest instance family is denied", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				validate(nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge))
+				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+				Expect(lo.Uniq(denyingAPI.tried)).To(Equal([]string{string(ec2types.InstanceTypeT3Large), string(ec2types.InstanceTypeM5Xlarge)}))
+				Expect(recorder.Events).To(HaveLen(1))
+				event := <-recorder.Events
+				Expect(event).To(ContainSubstring("RunInstancesDeniedForInstanceTypes"))
+				Expect(event).To(ContainSubstring("denied for t3.large and allowed for m5.xlarge"))
+			})
+			It("should fail after checking one type per family when every instance type is denied", func() {
+				denyingAPI.denied = func(string) bool { return true }
+				validate(nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Large, ec2types.InstanceTypeM5Xlarge, ec2types.InstanceTypeM7iFlexLarge, ec2types.InstanceTypeM6idn32xlarge))
+				condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+				Expect(condition.IsFalse()).To(BeTrue())
+				Expect(condition.Reason).To(Equal(nodeclass.ConditionReasonRunInstancesAuthFailed))
+				Expect(condition.Message).To(ContainSubstring("service control policy"))
+				tried := lo.Uniq(denyingAPI.tried)
+				Expect(tried).To(HaveLen(3))
+				Expect(tried[0]).To(Equal(string(ec2types.InstanceTypeT3Large)))
+				Expect(lo.Uniq(lo.Map(tried, func(it string, _ int) string { return strings.Split(it, ".")[0] }))).To(HaveLen(3))
+				Expect(recorder.Events).To(BeEmpty())
+			})
+			It("should skip a retried instance type that fails for another reason", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				denyingAPI.failed = func(it string) error {
+					if it == string(ec2types.InstanceTypeM7iFlexLarge) {
+						return &smithy.GenericAPIError{Code: "Unsupported", Message: "The requested configuration is currently not supported"}
+					}
+					return nil
+				}
+				validate(nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge, ec2types.InstanceTypeM7iFlexLarge))
+				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+				Expect(lo.Uniq(denyingAPI.tried)).To(Equal([]string{string(ec2types.InstanceTypeT3Large), string(ec2types.InstanceTypeM7iFlexLarge), string(ec2types.InstanceTypeM5Xlarge)}))
+				Expect(recorder.Events).To(HaveLen(1))
+				Expect(<-recorder.Events).To(ContainSubstring("denied for t3.large and allowed for m5.xlarge"))
+			})
+			It("should keep the denial when every retried instance type fails for another reason", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				denyingAPI.failed = func(string) error {
+					return &smithy.GenericAPIError{Code: "Unsupported", Message: "The requested configuration is currently not supported"}
+				}
+				validate(nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge, ec2types.InstanceTypeM7iFlexLarge))
+				condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+				Expect(condition.IsFalse()).To(BeTrue())
+				Expect(condition.Reason).To(Equal(nodeclass.ConditionReasonRunInstancesAuthFailed))
+				Expect(recorder.Events).To(BeEmpty())
+			})
+			It("should requeue without caching a result when a retried instance type is throttled", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				denyingAPI.failed = func(it string) error {
+					if it != string(ec2types.InstanceTypeT3Large) {
+						return &smithy.GenericAPIError{Code: "RequestLimitExceeded"}
+					}
+					return nil
+				}
+				ExpectApplied(ctx, env.Client, nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge), nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				awsEnv.ValidationCache.Flush()
+				result, err := reconciler.Reconcile(ctx, nodeClass)
+				Expect(err).ToNot(HaveOccurred())
+				//nolint:staticcheck
+				Expect(result.Requeue).To(BeTrue())
+				Expect(awsEnv.ValidationCache.Items()).To(BeEmpty())
+			})
+			It("should return an error without caching a denial when a retried instance type fails unexpectedly", func() {
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				denyingAPI.failed = func(it string) error {
+					if it != string(ec2types.InstanceTypeT3Large) {
+						return fmt.Errorf("connection reset by peer")
+					}
+					return nil
+				}
+				ExpectApplied(ctx, env.Client, nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge), nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				awsEnv.ValidationCache.Flush()
+				_, err := reconciler.Reconcile(ctx, nodeClass)
+				Expect(err).To(MatchError(ContainSubstring("connection reset by peer")))
+				Expect(awsEnv.ValidationCache.Items()).To(BeEmpty())
+			})
+			It("should only check the first instance type when the NodeClass has volumeSize expressions", func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+					FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
+				}))
+				nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
+					DeviceName: aws.String("/dev/xvda"),
+					RootVolume: true,
+					EBS:        &v1.BlockDevice{VolumeSize: aws.String("vcpus * 50")},
+				}}
+				denyingAPI.denied = func(it string) bool { return strings.HasPrefix(it, "t3.") }
+				validate(nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Xlarge))
+				condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+				Expect(condition.IsFalse()).To(BeTrue())
+				Expect(condition.Reason).To(Equal(nodeclass.ConditionReasonRunInstancesAuthFailed))
+				Expect(lo.Uniq(denyingAPI.tried)).To(Equal([]string{string(ec2types.InstanceTypeT3Large)}))
+				Expect(recorder.Events).To(BeEmpty())
+			})
+			It("should not try other instance types when the error is not an authorization error", func() {
+				denyingAPI.denied = func(string) bool { return false }
+				ExpectApplied(ctx, env.Client, nodePoolWithInstanceTypes(ec2types.InstanceTypeT3Large, ec2types.InstanceTypeM5Large), nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				awsEnv.ValidationCache.Flush()
+				awsEnv.EC2API.RunInstancesBehavior.Error.Set(fmt.Errorf("unexpected"), fake.MaxCalls(100))
+				_, err := reconciler.Reconcile(ctx, nodeClass)
+				Expect(err).To(HaveOccurred())
+				Expect(lo.Uniq(denyingAPI.tried)).To(Equal([]string{string(ec2types.InstanceTypeT3Large)}))
+			})
+		})
 		Context("Instance Type Prioritization Validation", func() {
 			BeforeEach(func() {
 				awsEnv.EC2API.DescribeImagesOutput.Set(&ec2.DescribeImagesOutput{
@@ -953,6 +1116,31 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 				runInstancesInput := awsEnv.EC2API.RunInstancesBehavior.CalledWithInput.Pop()
 				Expect(runInstancesInput.InstanceType).To(Equal(ec2types.InstanceTypeC6gLarge))
 				Expect(launchTemplateInput.LaunchTemplateData.ImageId).To(PointTo(Equal("arm64-ami-id")))
+			})
+			It("should dry-run the cheapest compatible instance type", func() {
+				nodePool := coretest.NodePool(karpv1.NodePool{Spec: karpv1.NodePoolSpec{Template: karpv1.NodeClaimTemplate{
+					Spec: karpv1.NodeClaimTemplateSpec{
+						Requirements: []karpv1.NodeSelectorRequirementWithMinValues{
+							{
+								Key:      corev1.LabelInstanceTypeStable,
+								Operator: corev1.NodeSelectorOpIn,
+								Values: []string{
+									string(ec2types.InstanceTypeM5Xlarge),
+									string(ec2types.InstanceTypeT3Large),
+								},
+							},
+						},
+						NodeClassRef: &karpv1.NodeClassReference{
+							Group: object.GVK(nodeClass).Group,
+							Kind:  object.GVK(nodeClass).Kind,
+							Name:  nodeClass.Name,
+						},
+					},
+				}}})
+				ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				runInstancesInput := awsEnv.EC2API.RunInstancesBehavior.CalledWithInput.Pop()
+				Expect(runInstancesInput.InstanceType).To(Equal(ec2types.InstanceTypeT3Large))
 			})
 			It("should fallback to GPU instances when no non-GPU instances exist", func() {
 				nodePool := coretest.NodePool(karpv1.NodePool{Spec: karpv1.NodePoolSpec{Template: karpv1.NodeClaimTemplate{
@@ -1113,3 +1301,28 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 		Expect(awsEnv.EC2API.RunInstancesBehavior.Calls()).To(Equal(0))
 	})
 })
+
+// denyingEC2API denies the RunInstances dry run for some instance types, like an SCP that only blocks some of them.
+type denyingEC2API struct {
+	*fake.EC2API
+	denied func(instanceType string) bool
+	// failed returns a non authorization error for some instance types
+	failed func(instanceType string) error
+	tried  []string
+}
+
+func (d *denyingEC2API) RunInstances(ctx context.Context, input *ec2.RunInstancesInput, optFns ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
+	d.tried = append(d.tried, string(input.InstanceType))
+	if d.denied(string(input.InstanceType)) {
+		return nil, &smithy.GenericAPIError{
+			Code:    "UnauthorizedOperation",
+			Message: "You are not authorized to perform this operation with an explicit deny in a service control policy",
+		}
+	}
+	if d.failed != nil {
+		if err := d.failed(string(input.InstanceType)); err != nil {
+			return nil, err
+		}
+	}
+	return d.EC2API.RunInstances(ctx, input, optFns...)
+}

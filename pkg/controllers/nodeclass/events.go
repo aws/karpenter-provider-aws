@@ -46,3 +46,14 @@ func InPlaceUpgradeInactiveEvent(nodeClass *v1.EC2NodeClass) events.Event {
 		DedupeTimeout:  time.Hour,
 	}
 }
+
+func RunInstancesDeniedForInstanceTypesEvent(nodeClass *v1.EC2NodeClass, denied []string, allowed string) events.Event {
+	return events.Event{
+		InvolvedObject: nodeClass,
+		Type:           corev1.EventTypeWarning,
+		Reason:         "RunInstancesDeniedForInstanceTypes",
+		Message: fmt.Sprintf("ec2:RunInstances dry run was denied for %s and allowed for %s, launches that use the denied instance types may fail",
+			utils.PrettySlice(denied, 5), allowed),
+		DedupeValues: []string{string(nodeClass.UID)},
+	}
+}
