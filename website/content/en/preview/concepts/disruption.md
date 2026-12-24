@@ -265,7 +265,7 @@ To enable Node Auto Repair:
 
 Node repair is a graceful disruption method, and it follows the same [standard disruption process](#disruption-controller) as Drift and Consolidation:
 * **Pre-spin:** For a replacement, Karpenter simulates rescheduling the node's pods and launches only the replacement nodes the pods need. It waits for them to become ready, and only then terminates the unhealthy node. If the pods fit on other nodes, Karpenter launches no replacement and just deletes the node. If the node's pods can't be rescheduled, Karpenter emits a `DisruptionBlocked` event on the node and its NodeClaim and retries later.
-* **Budgets:** Repair is rate limited by [NodePool Disruption Budgets](#nodepool-disruption-budgets) under the `Unhealthy` reason. Budgets without `reasons` apply to `Unhealthy` too, so a `nodes: "0"` budget without `reasons` pauses repair while it's active. Unlike other reasons, nodes that are `NotReady` don't use up the `Unhealthy` budget, so they don't block their own repair. Only nodes that are already being deleted or [rebooted](#repair-actions) count against it. Karpenter repairs nodes that never finished initializing without checking budgets. The 20% threshold below still applies to all of these nodes.
+* **Budgets:** Repair is rate limited by [NodePool Disruption Budgets](#nodepool-disruption-budgets) that list the `Unhealthy` reason. A budget without `reasons` defaults to `Empty`, `Drifted` and `Underutilized`, so it doesn't limit repair, and neither does the default `nodes: 10%` budget. To limit or pause repair, add a budget with `reasons: ["Unhealthy"]`. Unlike other reasons, nodes that are `NotReady` don't use up the `Unhealthy` budget, so they don't block their own repair. Only nodes that are already being deleted or [rebooted](#repair-actions) count against it. Karpenter repairs nodes that never finished initializing without checking budgets. The 20% threshold below still applies to all of these nodes.
 * **Drain:** Karpenter drains the node through the [Termination Controller]({{<ref "#termination-controller" >}}), which respects PDBs. Each [monitored condition](#monitored-node-conditions) has a termination grace period that bounds the drain. Karpenter uses the shorter of that period and the NodeClaim's [`terminationGracePeriod`](#terminationgraceperiod). A termination grace period of `0` means Karpenter skips the drain. Pods with blocking PDBs or the `karpenter.sh/do-not-disrupt` annotation don't stop Karpenter from selecting a node for repair, and can't delay its drain past the termination grace period.
 * **Ordering:** When several nodes are eligible, Karpenter repairs the node that has been unhealthy past its toleration duration the longest.
 
@@ -476,15 +476,15 @@ The pod will be deleted as soon as the Node begins to drain, and it will not rec
 
 ### NodePool Disruption Budgets
 
-You can rate limit Karpenter's disruption through the NodePool's `spec.disruption.budgets`. If undefined, Karpenter will default to one budget with `nodes: 10%`. Budgets will consider nodes that are actively being deleted for any reason, and will only block Karpenter from disrupting nodes voluntarily through drift, emptiness, consolidation, and node repair. Note that NodePool Disruption Budgets do not prevent Karpenter from terminating expired nodes.
+You can rate limit Karpenter's disruption through the NodePool's `spec.disruption.budgets`. If undefined, Karpenter will default to one budget with `nodes: 10%` for the `Empty`, `Drifted` and `Underutilized` reasons. Budgets will consider nodes that are actively being deleted for any reason, and will only block Karpenter from disrupting nodes voluntarily through drift, emptiness, consolidation, and node repair. Note that NodePool Disruption Budgets do not prevent Karpenter from terminating expired nodes.
 
 #### Reasons
-Karpenter allows specifying if a budget applies to any of `Drifted`, `Underutilized`, `Empty`, or `Unhealthy` ([Node Auto Repair]({{<ref "#node-auto-repair" >}})). When a budget has no reasons, it's assumed that it applies to all reasons. When calculating allowed disruptions for a given reason, Karpenter will take the minimum of the budgets that have listed the reason or have left reasons undefined.
+Karpenter allows specifying if a budget applies to any of `Drifted`, `Underutilized`, `Empty`, or `Unhealthy` ([Node Auto Repair]({{<ref "#node-auto-repair" >}})). When a budget has no reasons, they default to `Empty`, `Drifted` and `Underutilized`, so the budget doesn't apply to `Unhealthy`. List `Unhealthy` to have a budget limit node repair. When calculating allowed disruptions for a given reason, Karpenter will take the minimum of the budgets that list the reason.
 
 #### Nodes
 When calculating if a budget will block nodes from disruption, Karpenter lists the total number of initialized nodes owned by a NodePool, subtracting out the nodes owned by that NodePool that are currently being deleted or [rebooted](#repair-actions) and nodes that are NotReady. Nodes that aren't initialized yet, and nodes whose instance is already terminating, aren't counted at all. For the `Unhealthy` reason, NotReady nodes are not subtracted, since they are the nodes that repair replaces. If the number of nodes being deleted by Karpenter or any other processes is greater than the number of allowed disruptions, disruption for this node will not proceed.
 
-If the budget is configured with a percentage value, such as `20%`, Karpenter will calculate the number of allowed disruptions as `allowed_disruptions = roundup(total * percentage) - total_deleting - total_notready`. If otherwise defined as a non-percentage value, Karpenter will simply use that number as a static ceiling `non_percentage_value - total_deleting - total_notready`. For the `Unhealthy` reason, Karpenter leaves out `- total_notready`. For example, in a NodePool with 10 nodes, 2 of them NotReady, and a `10%` budget, Karpenter allows `roundup(10 * 0.1) - 0 = 1` repair, but no other disruptions. Because the percentage rounds up, any non-zero percentage allows at least one disruption in a NodePool with nodes, before subtracting. For multiple budgets in a NodePool, Karpenter will take the minimum value (most restrictive) of each of the budgets.
+If the budget is configured with a percentage value, such as `20%`, Karpenter will calculate the number of allowed disruptions as `allowed_disruptions = roundup(total * percentage) - total_deleting - total_notready`. If otherwise defined as a non-percentage value, Karpenter will simply use that number as a static ceiling `non_percentage_value - total_deleting - total_notready`. For the `Unhealthy` reason, Karpenter leaves out `- total_notready`. For example, in a NodePool with 10 nodes, 2 of them NotReady, and a `10%` budget that lists every reason, Karpenter allows `roundup(10 * 0.1) - 0 = 1` repair, but no other disruptions. Because the percentage rounds up, any non-zero percentage allows at least one disruption in a NodePool with nodes, before subtracting. For multiple budgets in a NodePool, Karpenter will take the minimum value (most restrictive) of each of the budgets.
 
 For example, the following NodePool with three budgets defines the following requirements:
 - The first budget will only allow 20% of nodes owned by that NodePool to be disrupted if it's empty or drifted. For instance, if there were 19 nodes owned by the NodePool, 4 empty or drifted nodes could be disrupted, rounding up from `19 * .2 = 3.8`.
@@ -685,7 +685,7 @@ metadata:
 
 #### Example: Disable Disruption on a NodePool
 
-To disable disruption for all nodes launched by a NodePool, you can configure its `.spec.disruption.budgets`. Setting a budget of zero nodes will prevent any of those nodes from being considered for voluntary disruption.
+To disable disruption for all nodes launched by a NodePool, you can configure its `.spec.disruption.budgets`. Setting a budget of zero nodes will prevent any of those nodes from being considered for drift, emptiness or consolidation.
 
 ```yaml
 apiVersion: karpenter.sh/v1
@@ -698,7 +698,7 @@ spec:
       - nodes: "0"
 ```
 
-Since [Node Auto Repair]({{<ref "#node-auto-repair" >}}) is a voluntary disruption method, this also stops Karpenter from repairing these nodes, except for nodes that never finished initializing. To stop other disruption but keep repairing nodes, list the reasons:
+This budget has no `reasons`, so it defaults to `Empty`, `Drifted` and `Underutilized`, and [Node Auto Repair]({{<ref "#node-auto-repair" >}}) keeps repairing these nodes. To also stop repair, list every reason, including `Unhealthy`. Since `1.16`, a budget without `reasons` no longer covers `Unhealthy`, so a `nodes: "0"` budget pauses repair only if it lists it:
 
 ```yaml
 apiVersion: karpenter.sh/v1
@@ -709,7 +709,7 @@ spec:
   disruption:
     budgets:
       - nodes: "0"
-        reasons: ["Empty", "Drifted", "Underutilized"]
-      - nodes: "10%"
-        reasons: ["Unhealthy"]
+        reasons: ["Empty", "Drifted", "Underutilized", "Unhealthy"]
 ```
+
+Karpenter still repairs nodes that never finished initializing, since those skip budgets.
