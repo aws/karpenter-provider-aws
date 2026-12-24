@@ -64,6 +64,10 @@ var _ = Describe("ValidateKubeletConfig", func() {
 			"imageGCHighThresholdPercent": v1.JSONValue(80),
 			"imageGCLowThresholdPercent":  v1.JSONValue(60),
 		}),
+		Entry("shutdown grace periods with criticalPods within the overall window", v1.KubeletConfiguration{
+			"shutdownGracePeriod":             v1.JSONValue("3590s"),
+			"shutdownGracePeriodCriticalPods": v1.JSONValue("120s"),
+		}),
 		Entry("zero-valued fields", v1.KubeletConfiguration{
 			"maxPods":                   v1.JSONValue(0),
 			"podsPerCore":               v1.JSONValue(0),
@@ -221,6 +225,97 @@ var _ = Describe("ValidateKubeletConfig", func() {
 			"imageGCHighThresholdPercent": v1.JSONValue(70),
 			"imageGCLowThresholdPercent":  v1.JSONValue(70),
 		})).ToNot(BeEmpty())
+	})
+	It("should accept valid shutdown grace periods", func() {
+		// criticalPods within the overall window.
+		Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod":             v1.JSONValue("3590s"),
+			"shutdownGracePeriodCriticalPods": v1.JSONValue("120s"),
+		})).To(BeEmpty())
+		// Equal values are allowed: all shutdown time is allocated to critical pods.
+		Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod":             v1.JSONValue("120s"),
+			"shutdownGracePeriodCriticalPods": v1.JSONValue("120s"),
+		})).To(BeEmpty())
+		// The smallest non-zero value the kubelet accepts is 1s.
+		Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod": v1.JSONValue("1s"),
+		})).To(BeEmpty())
+		// Zero disables graceful shutdown, for either field.
+		Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod":             v1.JSONValue("0s"),
+			"shutdownGracePeriodCriticalPods": v1.JSONValue("0s"),
+		})).To(BeEmpty())
+		// shutdownGracePeriod alone is valid; an unset criticalPods period is zero.
+		Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod": v1.JSONValue("30s"),
+		})).To(BeEmpty())
+	})
+	It("should reject shutdownGracePeriodCriticalPods exceeding shutdownGracePeriod", func() {
+		errs := v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod":             v1.JSONValue("60s"),
+			"shutdownGracePeriodCriticalPods": v1.JSONValue("90s"),
+		})
+		Expect(errs).ToNot(BeEmpty())
+		Expect(errs[0].Error()).To(ContainSubstring("shutdownGracePeriodCriticalPods"))
+		Expect(errs[0].Error()).To(ContainSubstring("shutdownGracePeriod"))
+	})
+	It("should reject shutdownGracePeriodCriticalPods without shutdownGracePeriod", func() {
+		// An unset shutdownGracePeriod is zero, so any non-zero criticalPods exceeds it. The
+		// kubelet rejects this combination.
+		errs := v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriodCriticalPods": v1.JSONValue("30s"),
+		})
+		Expect(errs).ToNot(BeEmpty())
+		Expect(errs[0].Error()).To(ContainSubstring("shutdownGracePeriodCriticalPods"))
+	})
+	DescribeTable("should reject shutdown grace periods that are negative or between 0 and 1s",
+		func(field, value string) {
+			errs := v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+				// Keep the cross-field rule satisfied so only the range rule can fire.
+				"shutdownGracePeriod": v1.JSONValue("120s"),
+				field:                 v1.JSONValue(value),
+			})
+			Expect(errs).ToNot(BeEmpty())
+			Expect(errs[0].Error()).To(ContainSubstring(field))
+			Expect(errs[0].Error()).To(ContainSubstring("either zero or otherwise >= 1s"))
+		},
+		Entry("negative shutdownGracePeriodCriticalPods", "shutdownGracePeriodCriticalPods", "-30s"),
+		Entry("sub-second shutdownGracePeriodCriticalPods", "shutdownGracePeriodCriticalPods", "500ms"),
+	)
+	It("should reject a negative shutdownGracePeriod", func() {
+		errs := v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod": v1.JSONValue("-1s"),
+		})
+		Expect(errs).ToNot(BeEmpty())
+		Expect(errs[0].Error()).To(ContainSubstring("shutdownGracePeriod"))
+	})
+	It("should reject a sub-second shutdownGracePeriod", func() {
+		errs := v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriod": v1.JSONValue("500ms"),
+		})
+		Expect(errs).ToNot(BeEmpty())
+		Expect(errs[0].Error()).To(ContainSubstring("either zero or otherwise >= 1s"))
+	})
+	It("should reject shutdownGracePeriodByPodPriority combined with the flat periods", func() {
+		byPriority := v1.JSONValue([]map[string]any{{"priority": 0, "shutdownGracePeriodSeconds": 30}})
+		for _, flat := range []v1.KubeletConfiguration{
+			{"shutdownGracePeriod": v1.JSONValue("30s")},
+			{"shutdownGracePeriod": v1.JSONValue("30s"), "shutdownGracePeriodCriticalPods": v1.JSONValue("10s")},
+		} {
+			kc := v1.KubeletConfiguration{"shutdownGracePeriodByPodPriority": byPriority}
+			for k, v := range flat {
+				kc[k] = v
+			}
+			errs := v1.ValidateKubeletConfig(kc)
+			Expect(errs).ToNot(BeEmpty())
+			Expect(errs[len(errs)-1].Error()).To(ContainSubstring("shutdownGracePeriodByPodPriority"))
+		}
+	})
+	It("should accept shutdownGracePeriodByPodPriority on its own", func() {
+		Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+			"shutdownGracePeriodByPodPriority": v1.JSONValue([]map[string]any{{"priority": 0, "shutdownGracePeriodSeconds": 30}}),
+		})).To(BeEmpty())
 	})
 	// registerWithTaints is a legitimate kubelet field, so the decode against the upstream type
 	// accepts it. Bootstrap then overwrites it with the NodeClaim's taints, which would discard the

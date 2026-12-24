@@ -247,6 +247,30 @@ func validateKubeletSemantics(kc KubeletConfiguration) []error {
 		errs = append(errs, fmt.Errorf("spec.kubelet: imageGCHighThresholdPercent (%d) must be greater than imageGCLowThresholdPercent (%d)", high, low))
 	}
 
+	// Graceful node shutdown. These mirror the kubelet's own validation of the same fields
+	// (pkg/kubelet/apis/config/validation) for the rules that don't depend on kubelet feature
+	// gates, so a bad value fails on the EC2NodeClass instead of on the node. Gate-dependent
+	// checks are deliberately not mirrored: Karpenter doesn't know which gates a node runs with.
+	// The kubelet treats an unset period as zero, so the cross-field check does too.
+	sgp, sgpOK := decodeDuration(kc, "shutdownGracePeriod")
+	sgpcp, sgpcpOK := decodeDuration(kc, "shutdownGracePeriodCriticalPods")
+	if sgpcp > sgp {
+		errs = append(errs, fmt.Errorf("spec.kubelet: shutdownGracePeriodCriticalPods (%v) must be <= shutdownGracePeriod (%v)", sgpcp, sgp))
+	}
+	if sgpOK && (sgp < 0 || (sgp > 0 && sgp < time.Second)) {
+		errs = append(errs, fmt.Errorf("spec.kubelet.shutdownGracePeriod: %v must be either zero or otherwise >= 1s", sgp))
+	}
+	if sgpcpOK && (sgpcp < 0 || (sgpcp > 0 && sgpcp < time.Second)) {
+		errs = append(errs, fmt.Errorf("spec.kubelet.shutdownGracePeriodCriticalPods: %v must be either zero or otherwise >= 1s", sgpcp))
+	}
+	// Priority-based shutdown and the flat periods are mutually exclusive.
+	if raw, ok := kc["shutdownGracePeriodByPodPriority"]; ok && (sgp > 0 || sgpcp > 0) {
+		var byPriority []json.RawMessage
+		if err := json.Unmarshal(raw.Raw, &byPriority); err == nil && len(byPriority) > 0 {
+			errs = append(errs, fmt.Errorf("spec.kubelet: shutdownGracePeriodByPodPriority can't be combined with shutdownGracePeriod or shutdownGracePeriodCriticalPods"))
+		}
+	}
+
 	return errs
 }
 
@@ -277,6 +301,25 @@ func decodeInt(kc KubeletConfiguration, field string) (int64, bool) {
 		return 0, false
 	}
 	return out, true
+}
+
+// decodeDuration reads a metav1.Duration field (JSON string, e.g. "30s"), reporting false if
+// it's absent or can't be parsed. As with decodeInt, a wrong type is left to
+// validateAgainstUpstreamType to report.
+func decodeDuration(kc KubeletConfiguration, field string) (time.Duration, bool) {
+	raw, ok := kc[field]
+	if !ok {
+		return 0, false
+	}
+	var s string
+	if err := json.Unmarshal(raw.Raw, &s); err != nil {
+		return 0, false
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false
+	}
+	return d, true
 }
 
 // isJSONString reports whether a raw JSON value is a string.
