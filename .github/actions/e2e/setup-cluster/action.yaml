@@ -337,6 +337,8 @@ runs:
           signature="oidc-quota"
         elif grep -q "Concurrent resource level operations" "$log"; then
           signature="cfn-throttle"
+        elif grep -qE "curl: \([0-9]+\)" "$log"; then
+          signature="download-failure"
         fi
       fi
       echo "cluster setup failure signature: $signature"
