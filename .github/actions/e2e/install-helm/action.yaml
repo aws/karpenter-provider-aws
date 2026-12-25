@@ -12,6 +12,7 @@ runs:
       env:
         HELM_VERSION: ${{ inputs.version }}
       run: |
+        exec > >(tee -a "$RUNNER_TEMP/e2e-setup.log") 2>&1
         ./test/hack/e2e_scripts/install_helm.sh
     - name: install helm-diff
       shell: bash
