@@ -34,6 +34,10 @@ configuration() {
     go run hack/docs/configuration_gen/main.go website/content/en/preview/reference/settings.md
 }
 
+dra() {
+    go run hack/docs/dra_gen/main.go website/content/en/preview/tasks/dra.md
+}
+
 repairpolicies() {
     go run hack/docs/repairpolicies_gen/main.go website/content/en/preview/concepts/disruption.md
 }
@@ -50,9 +54,9 @@ helmdocs() {
 go mod download
 
 # With no arguments every generator runs. Passing generator names runs only those, e.g.
-# `hack/docgen.sh metrics annotations` regenerates just the pages that don't need AWS credentials.
+# `hack/docgen.sh metrics annotations dra` regenerates just the pages that don't need AWS credentials.
 if [[ $# -eq 0 ]]; then
-    set -- compatibilitymatrix metrics instancetypes configuration repairpolicies annotations helmdocs
+    set -- compatibilitymatrix metrics instancetypes configuration repairpolicies annotations dra helmdocs
 fi
 for generator in "$@"; do
     "${generator}"
