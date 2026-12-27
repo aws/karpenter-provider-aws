@@ -1394,6 +1394,65 @@ var _ = Describe("AMIResolver", func() {
 			Expect(*nodeClass.Spec.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("vcpus * 50"))
 		})
 	})
+	Context("dynamic ephemeral-storage volume sizing", func() {
+		It("should size the root volume from NodeClaim ephemeral-storage requests plus overhead", func() {
+			claim := nodeClaim.DeepCopy()
+			claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("30Gi")}
+			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, claim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).ToNot(BeEmpty())
+			for _, lt := range launchTemplates {
+				Expect(lt.BlockDeviceMappings).To(HaveLen(1))
+				Expect(*lt.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("40Gi"))
+			}
+		})
+		It("should keep the default root volume when no ephemeral-storage is requested", func() {
+			claim := nodeClaim.DeepCopy()
+			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, claim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).ToNot(BeEmpty())
+			for _, lt := range launchTemplates {
+				Expect(*lt.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("20Gi"))
+			}
+		})
+		It("should not override a static root volumeSize", func() {
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
+				{DeviceName: aws.String("/dev/xvda"), RootVolume: true, EBS: &v1.BlockDevice{VolumeSize: aws.String("100Gi")}},
+			}
+			claim := nodeClaim.DeepCopy()
+			claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("30Gi")}
+			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(ctx, nodeClass, claim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).ToNot(BeEmpty())
+			for _, lt := range launchTemplates {
+				Expect(*lt.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("100Gi"))
+			}
+		})
+		It("should honor configured overhead and minimum volume size", func() {
+			customCtx := options.ToContext(ctx, test.Options(test.OptionsFields{
+				EphemeralStorageOverhead:      lo.ToPtr("25Gi"),
+				EphemeralStorageMinVolumeSize: lo.ToPtr("60Gi"),
+			}))
+			claim := nodeClaim.DeepCopy()
+			claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("100Gi")}
+			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)
+			launchTemplates, err := amiResolver.Resolve(customCtx, nodeClass, claim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).ToNot(BeEmpty())
+			for _, lt := range launchTemplates {
+				Expect(*lt.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("125Gi"))
+			}
+			claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("5Gi")}
+			launchTemplates, err = amiResolver.Resolve(customCtx, nodeClass, claim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			for _, lt := range launchTemplates {
+				Expect(*lt.BlockDeviceMappings[0].EBS.VolumeSize).To(Equal("60Gi"))
+			}
+		})
+	})
 	Context("EnclaveEnabled", func() {
 		It("should set EnclaveEnabled to false by default when no resources are requested", func() {
 			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion, nil, awsEnv.CELEnvironment)

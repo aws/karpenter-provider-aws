@@ -291,6 +291,33 @@ var _ = Describe("Options", func() {
 			err := opts.Parse(fs, "--cluster-name", "test-cluster", "--security-group-refresh-interval", "30s")
 			Expect(err).To(HaveOccurred())
 		})
+		It("should use default ephemeral storage sizing settings when not specified", func() {
+			err := opts.Parse(fs, "--cluster-name", "test-cluster")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(opts.EphemeralStorageOverhead).To(Equal(options.DefaultEphemeralStorageOverhead))
+			Expect(opts.EphemeralStorageMinVolumeSize).To(Equal(options.DefaultEphemeralStorageMinVolumeSize))
+		})
+		It("should accept custom ephemeral storage sizing settings from CLI flags and env vars", func() {
+			os.Setenv("EPHEMERAL_STORAGE_OVERHEAD", "25Gi")
+			os.Setenv("EPHEMERAL_STORAGE_MIN_VOLUME_SIZE", "30Gi")
+			fs = &coreoptions.FlagSet{FlagSet: flag.NewFlagSet("karpenter", flag.ContinueOnError)}
+			opts.AddFlags(fs)
+			err := opts.Parse(fs, "--cluster-name", "test-cluster")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(opts.EphemeralStorageOverhead).To(Equal("25Gi"))
+			Expect(opts.EphemeralStorageMinVolumeSize).To(Equal("30Gi"))
+		})
+		DescribeTable("should reject invalid ephemeral storage sizing settings",
+			func(flagName, value string) {
+				err := opts.Parse(fs, "--cluster-name", "test-cluster", flagName, value)
+				Expect(err).To(HaveOccurred())
+			},
+			Entry("negative overhead", "--ephemeral-storage-overhead", "-1Gi"),
+			Entry("non-quantity overhead", "--ephemeral-storage-overhead", "bad"),
+			Entry("zero min volume size", "--ephemeral-storage-min-volume-size", "0Gi"),
+			Entry("negative min volume size", "--ephemeral-storage-min-volume-size", "-5Gi"),
+			Entry("min volume size above EBS limit", "--ephemeral-storage-min-volume-size", "60000Gi"),
+		)
 	})
 })
 
@@ -309,5 +336,7 @@ func expectOptionsEqual(optsA *options.Options, optsB *options.Options) {
 	Expect(optsA.AMIRefreshInterval).To(Equal(optsB.AMIRefreshInterval))
 	Expect(optsA.SubnetRefreshInterval).To(Equal(optsB.SubnetRefreshInterval))
 	Expect(optsA.SecurityGroupRefreshInterval).To(Equal(optsB.SecurityGroupRefreshInterval))
+	Expect(optsA.EphemeralStorageOverhead).To(Equal(optsB.EphemeralStorageOverhead))
+	Expect(optsA.EphemeralStorageMinVolumeSize).To(Equal(optsB.EphemeralStorageMinVolumeSize))
 	Expect(optsA.FeatureGates.NodeClassCEL).To(Equal(optsB.FeatureGates.NodeClassCEL))
 }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"go.uber.org/multierr"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func (o *Options) Validate() error {
@@ -34,6 +35,7 @@ func (o *Options) Validate() error {
 		o.validateAMIRefreshInterval(),
 		o.validateSubnetRefreshInterval(),
 		o.validateSecurityGroupRefreshInterval(),
+		o.validateEphemeralStorageSizing(),
 	)
 }
 
@@ -54,6 +56,21 @@ func (o *Options) validateSubnetRefreshInterval() error {
 func (o *Options) validateSecurityGroupRefreshInterval() error {
 	if o.SecurityGroupRefreshInterval < time.Minute {
 		return fmt.Errorf("security-group-refresh-interval must be at least 1m")
+	}
+	return nil
+}
+
+func (o *Options) validateEphemeralStorageSizing() error {
+	overhead, err := resource.ParseQuantity(o.EphemeralStorageOverhead)
+	if err != nil || overhead.Sign() < 0 {
+		return serrors.Wrap(fmt.Errorf("ephemeral-storage-overhead must be a non-negative resource quantity"), "ephemeral-storage-overhead", o.EphemeralStorageOverhead)
+	}
+	minVolumeSize, err := resource.ParseQuantity(o.EphemeralStorageMinVolumeSize)
+	if err != nil || minVolumeSize.Sign() <= 0 {
+		return serrors.Wrap(fmt.Errorf("ephemeral-storage-min-volume-size must be a positive resource quantity"), "ephemeral-storage-min-volume-size", o.EphemeralStorageMinVolumeSize)
+	}
+	if minVolumeSize.Value()/(1<<30) > MaxEphemeralStorageVolumeSizeGiB {
+		return serrors.Wrap(fmt.Errorf("ephemeral-storage-min-volume-size must be at most %dGi", MaxEphemeralStorageVolumeSizeGiB), "ephemeral-storage-min-volume-size", o.EphemeralStorageMinVolumeSize)
 	}
 	return nil
 }

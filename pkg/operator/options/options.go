@@ -35,6 +35,18 @@ func init() {
 
 type optionsKey struct{}
 
+const (
+	// DefaultEphemeralStorageOverhead is the extra EBS capacity added on top of the sum of a node's
+	// pending pods' ephemeral-storage requests when dynamically sizing its ephemeral/root volume.
+	// It covers the OS, container images, kubelet reserved storage, and logs.
+	DefaultEphemeralStorageOverhead = "10Gi"
+	// DefaultEphemeralStorageMinVolumeSize is the smallest EBS volume that dynamic ephemeral-storage
+	// sizing may produce. The AMI family's own default volume size is also always a floor.
+	DefaultEphemeralStorageMinVolumeSize = "20Gi"
+	// MaxEphemeralStorageVolumeSizeGiB matches the static volumeSize upper bound on BlockDevice.
+	MaxEphemeralStorageVolumeSizeGiB = 59000
+)
+
 type FeatureGates struct {
 	inputStr string
 
@@ -47,22 +59,24 @@ type FeatureGates struct {
 }
 
 type Options struct {
-	ClusterCABundle              string
-	ClusterName                  string
-	ClusterEndpoint              string
-	PricingEndpointRegion        string
-	IsolatedVPC                  bool
-	EKSControlPlane              bool
-	VMMemoryOverheadPercent      float64
-	InterruptionQueue            string
-	ReservedENIs                 int
-	DisableDryRun                bool
-	AWSSDKDebugLog               bool
-	EnableZonalShift             bool
-	AMIRefreshInterval           time.Duration
-	SubnetRefreshInterval        time.Duration
-	SecurityGroupRefreshInterval time.Duration
-	FeatureGates                 FeatureGates
+	ClusterCABundle               string
+	ClusterName                   string
+	ClusterEndpoint               string
+	PricingEndpointRegion         string
+	IsolatedVPC                   bool
+	EKSControlPlane               bool
+	VMMemoryOverheadPercent       float64
+	InterruptionQueue             string
+	ReservedENIs                  int
+	DisableDryRun                 bool
+	AWSSDKDebugLog                bool
+	EnableZonalShift              bool
+	AMIRefreshInterval            time.Duration
+	SubnetRefreshInterval         time.Duration
+	SecurityGroupRefreshInterval  time.Duration
+	EphemeralStorageOverhead      string
+	EphemeralStorageMinVolumeSize string
+	FeatureGates                  FeatureGates
 }
 
 func (o *Options) AddFlags(fs *coreoptions.FlagSet) {
@@ -81,6 +95,8 @@ func (o *Options) AddFlags(fs *coreoptions.FlagSet) {
 	fs.DurationVar(&o.AMIRefreshInterval, "ami-refresh-interval", env.WithDefaultDuration("AMI_REFRESH_INTERVAL", time.Minute), "How often Karpenter refreshes AMI data from EC2. Increasing this value will reduce the number of DescribeImages API calls at the cost of increased staleness in AMI discovery and drift detection. Must be at least 1m.")
 	fs.DurationVar(&o.SubnetRefreshInterval, "subnet-refresh-interval", env.WithDefaultDuration("SUBNET_REFRESH_INTERVAL", time.Minute), "How often Karpenter refreshes subnet data from EC2. Increasing this value will reduce the number of DescribeSubnets API calls at the cost of increased staleness in subnet discovery. Must be at least 1m.")
 	fs.DurationVar(&o.SecurityGroupRefreshInterval, "security-group-refresh-interval", env.WithDefaultDuration("SECURITY_GROUP_REFRESH_INTERVAL", time.Minute), "How often Karpenter refreshes security group data from EC2. Increasing this value will reduce the number of DescribeSecurityGroups API calls at the cost of increased staleness in security group discovery. Must be at least 1m.")
+	fs.StringVar(&o.EphemeralStorageOverhead, "ephemeral-storage-overhead", env.WithDefaultString("EPHEMERAL_STORAGE_OVERHEAD", DefaultEphemeralStorageOverhead), "Extra EBS capacity added to the sum of pending pods' ephemeral-storage requests when sizing a node's root/ephemeral volume. Must be a non-negative resource quantity (e.g. 10Gi). Static blockDeviceMappings volumeSize values take precedence over dynamic sizing.")
+	fs.StringVar(&o.EphemeralStorageMinVolumeSize, "ephemeral-storage-min-volume-size", env.WithDefaultString("EPHEMERAL_STORAGE_MIN_VOLUME_SIZE", DefaultEphemeralStorageMinVolumeSize), "Minimum EBS volume size for dynamically sized node root/ephemeral volumes. Must be a positive resource quantity up to 59000Gi. The AMI family's default volume size is also always a floor.")
 	fs.StringVar(&o.FeatureGates.inputStr, "aws-feature-gates", env.WithDefaultString("AWS_FEATURE_GATES", "NodeClassCEL=false,DRANVIDIAGPU=false,DRAEFA=false,RebootForRepair=false,ReservedCapacityMigration=false,ReplaceRootVolume=false"), "Optional AWS-specific features can be enabled / disabled using feature gates. Current options are: NodeClassCEL, DRANVIDIAGPU, DRAEFA, RebootForRepair, ReservedCapacityMigration, ReplaceRootVolume.")
 }
 

@@ -321,7 +321,7 @@ func (r DefaultResolver) Resolve(ctx context.Context, nodeClass *v1.EC2NodeClass
 
 		for params, instanceTypes := range paramsToInstanceTypes {
 			reservationIDs := strings.Split(params.reservationIDs, ",")
-			resolvedTemplates = append(resolvedTemplates, r.resolveLaunchTemplates(nodeClass, nodeClaim, instanceTypes, capacityType, amiFamily, amiID, params.maxPods, params.efaCount, reservationIDs, params.reservationType, params.reservationInterruptible, options, tenancyType, placementGroupID, placementGroupPartition, deserializeResourceMap(params.resolvedKubeReserved), deserializeResourceMap(params.resolvedSystemReserved), parsedKubelet, enclaveEnabled, paramsToBlockDeviceMappings[params])...)
+			resolvedTemplates = append(resolvedTemplates, r.resolveLaunchTemplates(ctx, nodeClass, nodeClaim, instanceTypes, capacityType, amiFamily, amiID, params.maxPods, params.efaCount, reservationIDs, params.reservationType, params.reservationInterruptible, options, tenancyType, placementGroupID, placementGroupPartition, deserializeResourceMap(params.resolvedKubeReserved), deserializeResourceMap(params.resolvedSystemReserved), parsedKubelet, enclaveEnabled, paramsToBlockDeviceMappings[params])...)
 		}
 	}
 	return resolvedTemplates, nil
@@ -380,6 +380,7 @@ func (r DefaultResolver) defaultClusterDNS(opts *Options, kubeletConfig *v1.Pars
 
 //nolint:gocyclo
 func (r DefaultResolver) resolveLaunchTemplates(
+	ctx context.Context,
 	nodeClass *v1.EC2NodeClass,
 	nodeClaim *karpv1.NodeClaim,
 	instanceTypes []*cloudprovider.InstanceType,
@@ -504,6 +505,7 @@ func (r DefaultResolver) resolveLaunchTemplates(
 		if len(resolved.BlockDeviceMappings) == 0 {
 			resolved.BlockDeviceMappings = amiFamily.DefaultBlockDeviceMappings()
 		}
+		resolved.BlockDeviceMappings = ResolveEphemeralStorageBlockDeviceMappings(ctx, nodeClass, nodeClaim, amiFamily, resolved.BlockDeviceMappings)
 		if resolved.MetadataOptions == nil {
 			resolved.MetadataOptions = amiFamily.DefaultMetadataOptions()
 		}
