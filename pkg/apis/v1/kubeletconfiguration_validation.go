@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,11 @@ var reservedResources = []string{"cpu", "memory", "ephemeral-storage", "pid"}
 var karpenterOwnedFields = map[string]string{
 	"registerWithTaints": "Karpenter sets it from the NodeClaim's taints so the node registers unschedulable until it's ready",
 }
+
+// clusterDNSRegex matches the characters used by IP addresses, hostnames, and comma-separated lists of them. It's
+// deliberately not an IP address check: the AL2 bootstrap script splits an entry on commas, an empty entry selects the
+// bootstrap default, and the kubelet skips entries it can't parse.
+var clusterDNSRegex = regexp.MustCompile(`^[A-Za-z0-9.:,%_ -]*$`)
 
 // validateEvictionThreshold checks that an eviction threshold value is one of the two forms the
 // kubelet accepts: a percentage of the relevant resource ("5%") or a non-negative resource.Quantity
@@ -222,6 +228,14 @@ func validateKubeletSemantics(kc KubeletConfiguration) []error {
 		}
 	}
 
+	// Upstream types clusterDNS as plain strings with no constraint on their contents.
+	clusterDNS, _ := decodeStringSlice(kc, "clusterDNS")
+	for i, value := range clusterDNS {
+		if !clusterDNSRegex.MatchString(value) {
+			errs = append(errs, fmt.Errorf("spec.kubelet.clusterDNS[%d]: %q contains characters that aren't valid in an IP address or hostname", i, value))
+		}
+	}
+
 	// Percentages are 0-100, and counts and grace periods can't be negative. maxPods is excluded
 	// because it may hold a CEL expression; its integer form is checked below.
 	for _, field := range []string{"imageGCHighThresholdPercent", "imageGCLowThresholdPercent"} {
@@ -262,6 +276,20 @@ func decodeStringMap(kc KubeletConfiguration, field string) (map[string]string, 
 		return nil, false
 	}
 	var out map[string]string
+	if err := json.Unmarshal(raw.Raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// decodeStringSlice reads a []string field, reporting false if it's absent or isn't one. As above, a
+// wrong type is left to validateAgainstUpstreamType to report.
+func decodeStringSlice(kc KubeletConfiguration, field string) ([]string, bool) {
+	raw, ok := kc[field]
+	if !ok {
+		return nil, false
+	}
+	var out []string
 	if err := json.Unmarshal(raw.Raw, &out); err != nil {
 		return nil, false
 	}

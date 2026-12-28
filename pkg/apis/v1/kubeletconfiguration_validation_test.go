@@ -204,6 +204,49 @@ var _ = Describe("ValidateKubeletConfig", func() {
 		Entry("trailing whitespace", "5% "),
 		Entry("empty", ""),
 	)
+	DescribeTable(
+		"should accept clusterDNS",
+		func(clusterDNS ...string) {
+			Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{"clusterDNS": v1.JSONValue(clusterDNS)})).To(BeEmpty())
+		},
+		Entry("with no entries"),
+		Entry("with an empty entry", ""),
+		Entry("with an IPv4 address", "10.0.0.10"),
+		Entry("with an IPv4 address with leading zeros", "010.000.000.010"),
+		Entry("with an IPv6 address", "fd4b:121b:812b::a"),
+		Entry("with an IPv6 address with a zone", "fe80::a%eth0"),
+		Entry("with comma-separated addresses", "fd4b:121b:812b::a,fd4b:121b:812b::b"),
+		Entry("with comma-separated addresses and spaces", "10.0.0.10, 10.0.0.11"),
+		Entry("with a hostname", "kube-dns.kube_system.svc"),
+		Entry("with mixed entries", "10.0.0.10", "fd4b:121b:812b::a", "kube-dns"),
+	)
+	DescribeTable(
+		"should reject a clusterDNS entry that contains",
+		func(value string) {
+			Expect(v1.ValidateKubeletConfig(v1.KubeletConfiguration{
+				"clusterDNS": v1.JSONValue([]string{"10.0.0.10", value}),
+			})).To(ConsistOf(MatchError(
+				fmt.Sprintf("spec.kubelet.clusterDNS[1]: %q contains characters that aren't valid in an IP address or hostname", value))))
+		},
+		Entry("a single quote", "10.0.0.10' text"),
+		Entry("a double quote", `10.0.0.10"`),
+		Entry("a typographic quote", "10.0.0.10\u2019"),
+		Entry("a backtick", "10.0.0.10`"),
+		Entry("a backslash", `10.0.0.10\`),
+		Entry("a dollar sign", "$10.0.0.10"),
+		Entry("a semicolon", "10.0.0.10;"),
+		Entry("an ampersand", "10.0.0.10&"),
+		Entry("a pipe", "10.0.0.10|"),
+		Entry("parentheses", "(10.0.0.10)"),
+		Entry("angle brackets", "<10.0.0.10>"),
+		Entry("a slash", "10.0.0.0/16"),
+		Entry("a trailing newline", "10.0.0.10\n"),
+		Entry("an inner newline", "10.0.0.10\n10.0.0.11"),
+		Entry("a carriage return", "10.0.0.10\r"),
+		Entry("a tab", "10.0.0.10\t"),
+		Entry("a null character", "10.0.0.10\x00"),
+		Entry("a non-ASCII letter", "d\u00e9"),
+	)
 	It("should reject an evictionSoftGracePeriod that isn't a duration", func() {
 		// Upstream types this as a plain map[string]string, so a malformed value would otherwise
 		// only fail once the kubelet parsed it on the node.

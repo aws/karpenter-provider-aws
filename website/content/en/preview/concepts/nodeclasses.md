@@ -281,7 +281,8 @@ configuration; see [AMI Family Support]({{< ref "#ami-family-support" >}}) below
 Field names and values are validated by Karpenter, so an invalid
 configuration is accepted on apply and reported on the EC2NodeClass afterwards. In addition to
 checking field names and types, Karpenter validates the keys and values of `evictionHard`,
-`evictionSoft`, `evictionSoftGracePeriod`, and `evictionMinimumReclaim`, and rejects
+`evictionSoft`, `evictionSoftGracePeriod`, and `evictionMinimumReclaim`, rejects `clusterDNS`
+entries with characters that aren't valid in an IP address or hostname, and rejects
 `registerWithTaints`, which Karpenter sets itself from the NodeClaim's taints:
 
 ```sh

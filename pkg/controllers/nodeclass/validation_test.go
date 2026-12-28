@@ -334,6 +334,9 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("evictionHard percentage that isn't a number", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
 				EvictionHard: map[string]string{"memory.available": "NaN%"},
 			})),
+			Entry("clusterDNS that contains a quote", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
+				ClusterDNS: []string{"10.0.0.10'"},
+			})),
 		)
 	})
 	Context("Block Device Mapping Validation", func() {
