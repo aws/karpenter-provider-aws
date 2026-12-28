@@ -118,6 +118,7 @@ type LaunchTemplate struct {
 	NetworkInterfaces                []*ResolvedNetworkInterface
 	CapacityType                     string
 	CapacityReservationID            string
+	KeyName                          string
 	CapacityReservationType          v1.CapacityReservationType
 	CapacityReservationInterruptible bool
 	Tenancy                          string
@@ -490,6 +491,7 @@ func (r DefaultResolver) resolveLaunchTemplates(
 			AMIID:                            amiID,
 			InstanceTypes:                    instanceTypes,
 			EFACount:                         efaCount,
+			KeyName:                          nodeClass.Spec.KeyName,
 			NetworkInterfaces:                ResolveNetworkInterfaces(nodeClass.Spec.NetworkInterfaces),
 			CapacityType:                     capacityType,
 			CapacityReservationID:            id,

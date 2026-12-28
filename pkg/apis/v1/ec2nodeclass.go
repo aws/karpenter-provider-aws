@@ -138,6 +138,10 @@ type EC2NodeClassSpec struct {
 	// DetailedMonitoring controls if detailed monitoring is enabled for instances that are launched
 	// +optional
 	DetailedMonitoring *bool `json:"detailedMonitoring,omitempty"`
+	// KeyName specifies the name of the SSH keyname to enable SSH access to provisioned instances.
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	KeyName string `json:"keyName,omitempty"`
 	// MetadataOptions for the generated launch template of provisioned nodes.
 	//
 	// This specifies the exposure of the Instance Metadata Service to
