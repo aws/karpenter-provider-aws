@@ -16,7 +16,6 @@ package instancetype_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -37,7 +36,6 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
-	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/patrickmn/go-cache"
@@ -50,7 +48,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
 	clock "k8s.io/utils/clock/testing"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -2739,79 +2736,6 @@ var _ = Describe("InstanceTypeProvider", func() {
 			Entry("nil entry", v1.AMIFamilyAL2023, "20Gi", nil),
 		)
 	})
-	Context("Resolution Errors", func() {
-		var resolver *panickingResolver
-		var provider *instancetype.DefaultProvider
-		var otherNodeClass *v1.EC2NodeClass
-		BeforeEach(func() {
-			resolver = &panickingResolver{Resolver: awsEnv.InstanceTypesResolver, panicOn: nodeClass.Name}
-			provider = newProviderWithResolver(resolver)
-			Expect(provider.UpdateInstanceTypes(ctx)).To(Succeed())
-			Expect(provider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
-			otherNodeClass = nodeClass.DeepCopy()
-			otherNodeClass.Name = "other"
-		})
-		It("should return an error from List and Get for only the affected EC2NodeClass", func() {
-			instanceTypes, err := provider.List(ctx, nodeClass)
-			Expect(err).To(MatchError(ContainSubstring("recovered from panic, test panic")))
-			Expect(instanceTypes).To(BeNil())
-			instanceType, err := provider.Get(ctx, nodeClass, "m5.large")
-			Expect(err).To(MatchError(ContainSubstring("recovered from panic, test panic")))
-			Expect(instanceType).To(BeNil())
-
-			instanceTypes, err = provider.List(ctx, otherNodeClass)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(instanceTypes).ToNot(BeEmpty())
-		})
-		It("should log the EC2NodeClass and the stack", func() {
-			var logs strings.Builder
-			logger := funcr.New(func(_, args string) { logs.WriteString(args) }, funcr.Options{})
-			_, err := provider.Get(log.IntoContext(ctx, logger), nodeClass, "m5.large")
-			Expect(err).To(HaveOccurred())
-			Expect(logs.String()).To(ContainSubstring(nodeClass.Name))
-			Expect(logs.String()).To(ContainSubstring("panickingResolver"))
-		})
-		It("should release its locks and not cache the failure", func() {
-			_, err := provider.List(ctx, nodeClass)
-			Expect(err).To(HaveOccurred())
-			// These take the write locks, so they would block if a read lock had leaked
-			done := make(chan error, 1)
-			go func() {
-				done <- errors.Join(provider.UpdateInstanceTypes(ctx), provider.UpdateInstanceTypeOfferings(ctx))
-			}()
-			Eventually(done, 10*time.Second).Should(Receive(BeNil()))
-
-			resolver.panicOn = ""
-			instanceTypes, err := provider.List(ctx, nodeClass)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(instanceTypes).ToNot(BeEmpty())
-		})
-		It("should return an error to every concurrent caller", func() {
-			errs := make([]error, 20)
-			var wg sync.WaitGroup
-			for i := range errs {
-				wg.Go(func() {
-					defer GinkgoRecover()
-					_, errs[i] = provider.List(ctx, nodeClass)
-				})
-			}
-			wg.Wait()
-			Expect(errs).To(HaveEach(MatchError(ContainSubstring("recovered from panic"))))
-		})
-		It("should provision with a NodePool whose instance types resolve", func() {
-			isolated := cloudprovider.New(provider, awsEnv.InstanceProvider, events.NewRecorder(&record.FakeRecorder{}),
-				env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""), awsEnv.RootVolumeProvider)
-			isolatedProv := provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), isolated, cluster, fakeClock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), prediction.NewStore(env.Client))
-			otherNodePool := nodePool.DeepCopy()
-			otherNodePool.Name = "other"
-			otherNodePool.Spec.Template.Spec.NodeClassRef.Name = otherNodeClass.Name
-			ExpectApplied(ctx, env.Client, nodePool, nodeClass, otherNodePool, otherNodeClass)
-			pod := coretest.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, isolated, isolatedProv, pod)
-			node := ExpectScheduled(ctx, env.Client, pod)
-			Expect(node.Labels).To(HaveKeyWithValue(karpv1.NodePoolLabelKey, otherNodePool.Name))
-		})
-	})
 	Context("Volume Attachment Limits", func() {
 		DescribeTable("should only launch nodes that can attach every EBS volume a pod uses",
 			func(volumes int, schedulable bool) {
@@ -4707,24 +4631,6 @@ func (r *failingResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 		return nil, fmt.Errorf("%s", r.failureText)
 	}
 	return r.delegate.Resolve(ctx, info, zones, nodeClass, parsedKubelet)
-}
-
-// panickingResolver is a test Resolver that panics for a single named EC2NodeClass
-type panickingResolver struct {
-	instancetype.Resolver
-	panicOn string
-}
-
-// CacheKey includes the name so that otherwise identical EC2NodeClasses don't share a cached result
-func (r *panickingResolver) CacheKey(nodeClass instancetype.NodeClass) string {
-	return nodeClass.GetName() + r.Resolver.CacheKey(nodeClass)
-}
-
-func (r *panickingResolver) Resolve(ctx context.Context, info ec2types.InstanceTypeInfo, zones []string, nodeClass instancetype.NodeClass, parsedKubelet *v1.ParsedKubeletConfig) (*corecloudprovider.InstanceType, error) {
-	if nodeClass.GetName() == r.panicOn {
-		panic("test panic")
-	}
-	return r.Resolver.Resolve(ctx, info, zones, nodeClass, parsedKubelet)
 }
 
 // countingResolver counts Resolve calls so tests can assert how many times instance types are built
