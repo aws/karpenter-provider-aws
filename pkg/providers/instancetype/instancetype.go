@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -51,6 +52,7 @@ import (
 	"github.com/samber/lo"
 	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/klog/v2"
 
 	v1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
@@ -300,12 +302,20 @@ func parseKubeletConfig(nodeClass NodeClass) (*v1.ParsedKubeletConfig, error) {
 	return parsed, nil
 }
 
-func (p *DefaultProvider) get(ctx context.Context, nodeClass NodeClass, name ec2types.InstanceType, parsedKubelet *v1.ParsedKubeletConfig) (*cloudprovider.InstanceType, error) {
+// get resolves a single instance type for the NodeClass. A panic while resolving it is returned as an error so that
+// callers can handle it like any other resolution failure.
+func (p *DefaultProvider) get(ctx context.Context, nodeClass NodeClass, name ec2types.InstanceType, parsedKubelet *v1.ParsedKubeletConfig) (it *cloudprovider.InstanceType, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			it, err = nil, serrors.Wrap(fmt.Errorf("resolving instance type, recovered from panic, %v", r), "EC2NodeClass", klog.KObj(nodeClass), "instance-type", name)
+			log.FromContext(ctx).Error(err, "recovered from panic", "stack", string(debug.Stack()))
+		}
+	}()
 	info, ok := p.instanceTypesInfo[name]
 	if !ok {
 		return nil, fmt.Errorf("instance type %s not found in cache", name)
 	}
-	it, err := p.instanceTypesResolver.Resolve(ctx, info, p.instanceTypesOfferings[info.InstanceType].UnsortedList(), nodeClass, parsedKubelet)
+	it, err = p.instanceTypesResolver.Resolve(ctx, info, p.instanceTypesOfferings[info.InstanceType].UnsortedList(), nodeClass, parsedKubelet)
 	if err != nil {
 		return nil, fmt.Errorf("resolving instance type %s, %w", name, err)
 	}

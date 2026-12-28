@@ -16,6 +16,7 @@ package instancetype_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -36,6 +37,7 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
+	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/patrickmn/go-cache"
@@ -48,6 +50,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
 	clock "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -1429,6 +1432,53 @@ var _ = Describe("InstanceTypeProvider", func() {
 					Expect(it.Overhead.EvictionThreshold.Memory().String()).To(Equal("100Mi"))
 				})
 			})
+			DescribeTable("should resolve every eviction threshold form that validation accepts",
+				func(value string, expected func(capacity float64) float64) {
+					nodeClass.Spec.Kubelet = v1.KubeletConfiguration{
+						"evictionHard": v1.JSONValue(map[string]string{instancetype.MemoryAvailable: value, instancetype.NodeFSAvailable: value}),
+					}
+					Expect(v1.ValidateKubeletConfig(nodeClass.Spec.Kubelet)).To(BeEmpty())
+					it, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+					Expect(err).ToNot(HaveOccurred())
+					for _, name := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
+						Expect(it.Overhead.EvictionThreshold.Name(name, resource.BinarySI).AsApproximateFloat64()).To(
+							BeNumerically("~", expected(it.Capacity.Name(name, resource.BinarySI).AsApproximateFloat64()), 1), string(name))
+					}
+				},
+				Entry("percentage", "5%", func(capacity float64) float64 { return capacity * 0.05 }),
+				Entry("fractional percentage", ".5%", func(capacity float64) float64 { return capacity * 0.005 }),
+				Entry("signed percentage", "+5%", func(capacity float64) float64 { return capacity * 0.05 }),
+				Entry("negative zero percentage", "-0%", func(float64) float64 { return 0 }),
+				Entry("exponent percentage", "1e1%", func(capacity float64) float64 { return capacity * 0.1 }),
+				Entry("very small percentage", "1e-300%", func(float64) float64 { return 1 }),
+				Entry("hexadecimal percentage", "0x1p-2%", func(capacity float64) float64 { return capacity * 0.0025 }),
+				Entry("disabled threshold", "100%", func(float64) float64 { return 0 }),
+				Entry("quantity", "500Mi", func(float64) float64 { return 500 * 1024 * 1024 }),
+				Entry("exponent quantity", "1e9", func(float64) float64 { return 1e9 }),
+			)
+			DescribeTable("should use the default thresholds when evictionHard has a value that validation rejects",
+				func(value string) {
+					expected, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+					Expect(err).ToNot(HaveOccurred())
+
+					nodeClass.Spec.Kubelet = v1.KubeletConfiguration{
+						"evictionHard": v1.JSONValue(map[string]string{instancetype.MemoryAvailable: value, instancetype.NodeFSAvailable: value}),
+					}
+					Expect(v1.ValidateKubeletConfig(nodeClass.Spec.Kubelet)).ToNot(BeEmpty())
+					it, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+					Expect(err).ToNot(HaveOccurred())
+					Expect(it.Overhead.EvictionThreshold).To(BeComparableTo(expected.Overhead.EvictionThreshold))
+				},
+				Entry("NaN percentage", "NaN%"),
+				Entry("infinite percentage", "Inf%"),
+				Entry("percentage that overflows", "1e308%"),
+				Entry("percentage above 100", "150%"),
+				Entry("negative percentage", "-5%"),
+				Entry("negative quantity", "-1Gi"),
+				Entry("percentage that isn't a number", "lots%"),
+				Entry("quantity that doesn't parse", "lots"),
+				Entry("empty", ""),
+			)
 			Context("Eviction Soft", func() {
 				It("should use default threshold when only evictionSoft is specified", func() {
 					kc := &v1.ParsedKubeletConfig{
@@ -2668,6 +2718,98 @@ var _ = Describe("InstanceTypeProvider", func() {
 				Expect(*ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs.SnapshotId).To(Equal("snap-xxxxxxxx"))
 				Expect(*ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs.VolumeInitializationRate).To(Equal(int32(100)))
 			})
+		})
+	})
+	Context("Incomplete Block Device Mappings", func() {
+		// The validation controller rejects these, but instance types are still listed for an EC2NodeClass that isn't ready
+		DescribeTable("should still compute ephemeral storage",
+			func(family, expected string, bdms ...*v1.BlockDeviceMapping) {
+				nodeClass.Spec.AMIFamily = lo.ToPtr(family)
+				nodeClass.Spec.BlockDeviceMappings = bdms
+				it, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+				Expect(err).ToNot(HaveOccurred())
+				Expect(it.Capacity.StorageEphemeral().String()).To(Equal(expected))
+			},
+			Entry("root volume without ebs", v1.AMIFamilyAL2023, "20Gi", &v1.BlockDeviceMapping{RootVolume: true}),
+			Entry("root volume without ebs on a custom AMI", v1.AMIFamilyCustom, "20Gi", &v1.BlockDeviceMapping{RootVolume: true}),
+			Entry("ebs without deviceName", v1.AMIFamilyAL2023, "20Gi", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("50Gi")}}),
+			Entry("ebs without deviceName before the root device", v1.AMIFamilyAL2023, "30Gi",
+				&v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("50Gi")}},
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("30Gi")}}),
+			Entry("nil entry", v1.AMIFamilyAL2023, "20Gi", nil),
+		)
+	})
+	Context("Resolution Errors", func() {
+		var resolver *panickingResolver
+		var provider *instancetype.DefaultProvider
+		var otherNodeClass *v1.EC2NodeClass
+		BeforeEach(func() {
+			resolver = &panickingResolver{Resolver: awsEnv.InstanceTypesResolver, panicOn: nodeClass.Name}
+			provider = newProviderWithResolver(resolver)
+			Expect(provider.UpdateInstanceTypes(ctx)).To(Succeed())
+			Expect(provider.UpdateInstanceTypeOfferings(ctx)).To(Succeed())
+			otherNodeClass = nodeClass.DeepCopy()
+			otherNodeClass.Name = "other"
+		})
+		It("should return an error from List and Get for only the affected EC2NodeClass", func() {
+			instanceTypes, err := provider.List(ctx, nodeClass)
+			Expect(err).To(MatchError(ContainSubstring("recovered from panic, test panic")))
+			Expect(instanceTypes).To(BeNil())
+			instanceType, err := provider.Get(ctx, nodeClass, "m5.large")
+			Expect(err).To(MatchError(ContainSubstring("recovered from panic, test panic")))
+			Expect(instanceType).To(BeNil())
+
+			instanceTypes, err = provider.List(ctx, otherNodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(instanceTypes).ToNot(BeEmpty())
+		})
+		It("should log the EC2NodeClass and the stack", func() {
+			var logs strings.Builder
+			logger := funcr.New(func(_, args string) { logs.WriteString(args) }, funcr.Options{})
+			_, err := provider.Get(log.IntoContext(ctx, logger), nodeClass, "m5.large")
+			Expect(err).To(HaveOccurred())
+			Expect(logs.String()).To(ContainSubstring(nodeClass.Name))
+			Expect(logs.String()).To(ContainSubstring("panickingResolver"))
+		})
+		It("should release its locks and not cache the failure", func() {
+			_, err := provider.List(ctx, nodeClass)
+			Expect(err).To(HaveOccurred())
+			// These take the write locks, so they would block if a read lock had leaked
+			done := make(chan error, 1)
+			go func() {
+				done <- errors.Join(provider.UpdateInstanceTypes(ctx), provider.UpdateInstanceTypeOfferings(ctx))
+			}()
+			Eventually(done, 10*time.Second).Should(Receive(BeNil()))
+
+			resolver.panicOn = ""
+			instanceTypes, err := provider.List(ctx, nodeClass)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(instanceTypes).ToNot(BeEmpty())
+		})
+		It("should return an error to every concurrent caller", func() {
+			errs := make([]error, 20)
+			var wg sync.WaitGroup
+			for i := range errs {
+				wg.Go(func() {
+					defer GinkgoRecover()
+					_, errs[i] = provider.List(ctx, nodeClass)
+				})
+			}
+			wg.Wait()
+			Expect(errs).To(HaveEach(MatchError(ContainSubstring("recovered from panic"))))
+		})
+		It("should provision with a NodePool whose instance types resolve", func() {
+			isolated := cloudprovider.New(provider, awsEnv.InstanceProvider, events.NewRecorder(&record.FakeRecorder{}),
+				env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""), awsEnv.RootVolumeProvider)
+			isolatedProv := provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), isolated, cluster, fakeClock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), prediction.NewStore(env.Client))
+			otherNodePool := nodePool.DeepCopy()
+			otherNodePool.Name = "other"
+			otherNodePool.Spec.Template.Spec.NodeClassRef.Name = otherNodeClass.Name
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass, otherNodePool, otherNodeClass)
+			pod := coretest.UnschedulablePod()
+			ExpectProvisioned(ctx, env.Client, cluster, isolated, isolatedProv, pod)
+			node := ExpectScheduled(ctx, env.Client, pod)
+			Expect(node.Labels).To(HaveKeyWithValue(karpv1.NodePoolLabelKey, otherNodePool.Name))
 		})
 	})
 	Context("Volume Attachment Limits", func() {
@@ -4565,6 +4707,24 @@ func (r *failingResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 		return nil, fmt.Errorf("%s", r.failureText)
 	}
 	return r.delegate.Resolve(ctx, info, zones, nodeClass, parsedKubelet)
+}
+
+// panickingResolver is a test Resolver that panics for a single named EC2NodeClass
+type panickingResolver struct {
+	instancetype.Resolver
+	panicOn string
+}
+
+// CacheKey includes the name so that otherwise identical EC2NodeClasses don't share a cached result
+func (r *panickingResolver) CacheKey(nodeClass instancetype.NodeClass) string {
+	return nodeClass.GetName() + r.Resolver.CacheKey(nodeClass)
+}
+
+func (r *panickingResolver) Resolve(ctx context.Context, info ec2types.InstanceTypeInfo, zones []string, nodeClass instancetype.NodeClass, parsedKubelet *v1.ParsedKubeletConfig) (*corecloudprovider.InstanceType, error) {
+	if nodeClass.GetName() == r.panicOn {
+		panic("test panic")
+	}
+	return r.Resolver.Resolve(ctx, info, zones, nodeClass, parsedKubelet)
 }
 
 // countingResolver counts Resolve calls so tests can assert how many times instance types are built

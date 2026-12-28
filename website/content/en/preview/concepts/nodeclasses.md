@@ -1273,6 +1273,8 @@ spec:
         volumeInitializationRate: 100
 ```
 
+Every entry must set both `deviceName` and `ebs`. Otherwise the EC2NodeClass reports `ValidationSucceeded=False` with reason `InvalidBlockDeviceMappings` and launches no nodes until it is fixed.
+
 `volumeType` accepts `standard`, `gp2`, `gp3`, `gp3a`, `io1`, `io2`, `io2a`, `st1` and `sc1`. `gp3a` and `io2a` are [EBS Adaptive Volumes](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#ebs-adaptive-volumes), billed for the data stored rather than the provisioned size. `gp3a` performance is billed separately from storage, with no included baseline, so set `iops` (1,000 to 80,000) and `throughput` (125 to 2,000 MiB/s) to what the workload needs. If unset, EC2 provisions 3,000 IOPS and 125 MiB/s. `io2a` requires `iops`. EBS recommends `gp3` for volumes under 250 GiB such as root volumes.
 
 Adaptive Volumes are not available in every region, and are not supported in Local Zones, Wavelength Zones or on Outposts. The EC2NodeClass still becomes `Ready` there, because EC2 accepts the launch template and dry-run launches. Real launches in an unsupported zone, such as a Local Zone, fail with `VolumeTypeNotAvailableInZone`, which Karpenter sets as the reason on the NodeClaim's `Launched` condition. If the NodePool also allows supported zones, EC2 Fleet can launch in those instead. Restrict the NodePool to supported zones with `topology.kubernetes.io/zone` or use subnets only in those zones.
@@ -2151,7 +2153,7 @@ NodeClasses have the following status conditions:
 | InPlaceUpgradeAuthorized | The controller may replace root volumes to resolve AMI drift. Only present when [`spec.amiDriftAction`]({{< ref "#specamidriftaction" >}}) is `ReplaceRootVolume` and the `ReplaceRootVolume` and `InPlaceDrift` feature gates are enabled. Not part of `Ready`; see [Permissions for In-Place Updates]({{< relref "../tasks/managing-amis#permissions-for-in-place-updates" >}}). |
 | Ready                | Top level condition that indicates if the nodeClass is ready. If any of the underlying conditions is `False` then this condition is set to `False` and `Message` on the condition indicates the dependency that was not resolved. |
 
-The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet`]({{< ref "#speckubelet" >}}) and [CEL expressions]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}) in `spec.blockDeviceMappings`:
+The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet`]({{< ref "#speckubelet" >}}) and [`spec.blockDeviceMappings`]({{< ref "#specblockdevicemappings" >}}):
 
 | Reason                              | Description                                                                                                                                                       |
 |-------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -2160,6 +2162,7 @@ The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet
 | KubeletExpressionInvalid            | A kubelet expression fails to compile or type-check.                                                                                                              |
 | UnsupportedKubeletConfiguration     | `spec.kubelet` sets a field the NodeClass's AMI family doesn't apply. See [AMI Family Support]({{< ref "#ami-family-support" >}}).                               |
 | KubeletExpressionEvaluationFailed   | A kubelet expression fails to evaluate, or produces an unusable value, for at least one known instance type.                                                     |
+| InvalidBlockDeviceMappings          | An entry in `spec.blockDeviceMappings` doesn't set both `deviceName` and `ebs`.                                                                                   |
 | BlockDeviceMappingExpressionInvalid | A `volumeSize` expression in `spec.blockDeviceMappings` fails to compile or type-check. |
 | BlockDeviceMappingExpressionEvaluationFailed | A `volumeSize` expression fails to evaluate, or produces a size outside the range supported by the device's `volumeType`, for at least one known instance type. |
 

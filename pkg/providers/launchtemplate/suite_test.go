@@ -865,6 +865,23 @@ var _ = Describe("LaunchTemplate Provider", func() {
 				Expect(lo.FromPtr(ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs.Iops)).To(Equal(int32(0)))
 			})
 		})
+		It("should not set ebs on the launch template for an entry without ebs", func() {
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
+				{DeviceName: aws.String("/dev/xvda"), EBS: &v1.BlockDevice{VolumeSize: aws.String("30Gi")}},
+				{DeviceName: aws.String("/dev/xvdb")},
+			}
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+			pod := coretest.UnschedulablePod()
+			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectScheduled(ctx, env.Client, pod)
+			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(BeNumerically(">=", 1))
+			awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.ForEach(func(ltInput *ec2.CreateLaunchTemplateInput) {
+				Expect(ltInput.LaunchTemplateData.BlockDeviceMappings).To(Equal([]ec2types.LaunchTemplateBlockDeviceMappingRequest{
+					{DeviceName: aws.String("/dev/xvda"), Ebs: &ec2types.LaunchTemplateEbsBlockDeviceRequest{VolumeSize: aws.Int32(30)}},
+					{DeviceName: aws.String("/dev/xvdb")},
+				}))
+			})
+		})
 		It("should pass adaptive volume types through to the launch template", func() {
 			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
 				{

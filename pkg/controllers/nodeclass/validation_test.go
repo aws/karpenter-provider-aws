@@ -331,6 +331,49 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("imageGCLowThresholdPercent below 0", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
 				ImageGCLowThresholdPercent: lo.ToPtr[int32](-10),
 			})),
+			Entry("evictionHard percentage that isn't a number", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
+				EvictionHard: map[string]string{"memory.available": "NaN%"},
+			})),
+		)
+	})
+	Context("Block Device Mapping Validation", func() {
+		ebs := &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}
+		DescribeTable("should set InvalidBlockDeviceMappings when an entry can't be launched with",
+			func(message string, bdms ...*v1.BlockDeviceMapping) {
+				nodeClass.Spec.BlockDeviceMappings = bdms
+				ExpectApplied(ctx, env.Client, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+				Expect(condition.IsFalse()).To(BeTrue())
+				Expect(condition.Reason).To(Equal(nodeclass.ConditionReasonInvalidBlockDeviceMappings))
+				Expect(condition.Message).To(Equal(message))
+				Expect(nodeClass.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
+			},
+			Entry("root volume without ebs", "spec.blockDeviceMappings[0].ebs: must be set",
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), RootVolume: true}),
+			Entry("ebs without deviceName", "spec.blockDeviceMappings[0].deviceName: must be set",
+				&v1.BlockDeviceMapping{EBS: ebs}),
+			Entry("ebs with an empty deviceName", "spec.blockDeviceMappings[0].deviceName: must be set",
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr(""), EBS: ebs}),
+			Entry("invalid entry after a valid one", "spec.blockDeviceMappings[1].deviceName: must be set; spec.blockDeviceMappings[1].ebs: must be set",
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: ebs}, &v1.BlockDeviceMapping{}),
+		)
+		DescribeTable("should accept entries that set deviceName and ebs",
+			func(family string, bdms ...*v1.BlockDeviceMapping) {
+				nodeClass.Spec.AMIFamily = lo.ToPtr(family)
+				nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{Tags: map[string]string{"*": "*"}}}
+				nodeClass.Spec.BlockDeviceMappings = bdms
+				ExpectApplied(ctx, env.Client, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				Expect(nodeClass.StatusConditions().IsTrue(v1.ConditionTypeValidationSucceeded)).To(BeTrue())
+			},
+			Entry("none", v1.AMIFamilyAL2023),
+			Entry("root volume with only a snapshot", v1.AMIFamilyAL2023,
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), RootVolume: true, EBS: &v1.BlockDevice{SnapshotID: lo.ToPtr("snap-xxxxxxxx")}}),
+			Entry("several volumes on a custom AMI", v1.AMIFamilyCustom,
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: ebs}, &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvdb"), EBS: ebs}),
 		)
 	})
 	Context("Kubelet Field AMI Family Support", func() {
@@ -489,7 +532,8 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 		)
 		It("should reject a loosely matched but invalid volumeSize CEL expression", func() {
 			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
-				EBS: &v1.BlockDevice{VolumeSize: aws.String("foo vcpus")},
+				DeviceName: aws.String("/dev/xvda"),
+				EBS:        &v1.BlockDevice{VolumeSize: aws.String("foo vcpus")},
 			}}
 			ExpectApplied(ctx, env.Client, nodeClass)
 			err := ExpectObjectReconcileFailed(ctx, env.Client, controller, nodeClass)

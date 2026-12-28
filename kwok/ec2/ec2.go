@@ -492,7 +492,7 @@ func (c *Client) CreateFleet(ctx context.Context, input *ec2.CreateFleetInput, _
 					Ebs: &ec2types.EbsInstanceBlockDevice{
 						AssociatedResource:  nil,
 						AttachTime:          nil,
-						DeleteOnTermination: b.Ebs.DeleteOnTermination,
+						DeleteOnTermination: lo.FromPtr(b.Ebs).DeleteOnTermination,
 						Operator:            nil,
 						Status:              ec2types.AttachmentStatusAttached,
 						VolumeId:            lo.ToPtr(fmt.Sprintf("vol-%s", randomdata.Alphanumeric(17))),

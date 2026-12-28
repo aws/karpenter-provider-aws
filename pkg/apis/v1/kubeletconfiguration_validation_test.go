@@ -15,6 +15,7 @@ limitations under the License.
 package v1_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -177,6 +178,31 @@ var _ = Describe("ValidateKubeletConfig", func() {
 		Entry("evictionHard", "evictionHard"),
 		Entry("evictionSoft", "evictionSoft"),
 		Entry("evictionMinimumReclaim", "evictionMinimumReclaim"),
+	)
+	DescribeTable(
+		"should reject an eviction threshold percentage that isn't a number between 0 and 100",
+		func(value string) {
+			for _, field := range []string{"evictionHard", "evictionSoft", "evictionMinimumReclaim"} {
+				kubelet := v1.KubeletConfiguration{field: v1.JSONValue(map[string]string{"memory.available": value})}
+				Expect(v1.ValidateKubeletConfig(kubelet)).To(ContainElement(MatchError(ContainSubstring(
+					fmt.Sprintf("spec.kubelet.%s[memory.available]: %q must be a percentage or a resource quantity", field, value)))))
+			}
+		},
+		Entry("NaN", "NaN%"),
+		Entry("lowercase nan", "nan%"),
+		Entry("Inf", "Inf%"),
+		Entry("positive infinity", "+Inf%"),
+		Entry("negative infinity", "-Inf%"),
+		Entry("overflowing exponent", "1e999%"),
+		Entry("above 100", "100.1%"),
+		Entry("negative", "-1%"),
+		Entry("no number", "%"),
+		Entry("repeated percent sign", "5%%"),
+		Entry("leading percent sign", "%5%"),
+		Entry("leading whitespace", " 5%"),
+		Entry("inner whitespace", "5 %"),
+		Entry("trailing whitespace", "5% "),
+		Entry("empty", ""),
 	)
 	It("should reject an evictionSoftGracePeriod that isn't a duration", func() {
 		// Upstream types this as a plain map[string]string, so a malformed value would otherwise

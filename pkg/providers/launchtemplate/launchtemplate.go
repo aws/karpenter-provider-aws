@@ -442,25 +442,35 @@ func blockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) []ec2type
 	}
 	var blockDeviceMappingsRequest []ec2types.LaunchTemplateBlockDeviceMappingRequest
 	for _, blockDeviceMapping := range blockDeviceMappings {
+		if blockDeviceMapping == nil {
+			continue
+		}
 		blockDeviceMappingsRequest = append(blockDeviceMappingsRequest, ec2types.LaunchTemplateBlockDeviceMappingRequest{
 			DeviceName: blockDeviceMapping.DeviceName,
-			Ebs: &ec2types.LaunchTemplateEbsBlockDeviceRequest{
-				DeleteOnTermination: blockDeviceMapping.EBS.DeleteOnTermination,
-				Encrypted:           blockDeviceMapping.EBS.Encrypted,
-				VolumeType:          ec2types.VolumeType(aws.ToString(blockDeviceMapping.EBS.VolumeType)),
-				//Lints here can be removed when we update options.EBS.IOPS and Throughput type to be int32
-				//nolint: gosec
-				Iops: lo.EmptyableToPtr(int32(lo.FromPtr(blockDeviceMapping.EBS.IOPS))),
-				//nolint: gosec
-				Throughput:               lo.EmptyableToPtr(int32(lo.FromPtr(blockDeviceMapping.EBS.Throughput))),
-				KmsKeyId:                 blockDeviceMapping.EBS.KMSKeyID,
-				SnapshotId:               blockDeviceMapping.EBS.SnapshotID,
-				VolumeInitializationRate: blockDeviceMapping.EBS.VolumeInitializationRate,
-				VolumeSize:               volumeSize(blockDeviceMapping.EBS.VolumeSize),
-			},
+			Ebs:        ebsBlockDevice(blockDeviceMapping.EBS),
 		})
 	}
 	return blockDeviceMappingsRequest
+}
+
+func ebsBlockDevice(ebs *v1.BlockDevice) *ec2types.LaunchTemplateEbsBlockDeviceRequest {
+	if ebs == nil {
+		return nil
+	}
+	return &ec2types.LaunchTemplateEbsBlockDeviceRequest{
+		DeleteOnTermination: ebs.DeleteOnTermination,
+		Encrypted:           ebs.Encrypted,
+		VolumeType:          ec2types.VolumeType(aws.ToString(ebs.VolumeType)),
+		//Lints here can be removed when we update options.EBS.IOPS and Throughput type to be int32
+		//nolint: gosec
+		Iops: lo.EmptyableToPtr(int32(lo.FromPtr(ebs.IOPS))),
+		//nolint: gosec
+		Throughput:               lo.EmptyableToPtr(int32(lo.FromPtr(ebs.Throughput))),
+		KmsKeyId:                 ebs.KMSKeyID,
+		SnapshotId:               ebs.SnapshotID,
+		VolumeInitializationRate: ebs.VolumeInitializationRate,
+		VolumeSize:               volumeSize(ebs.VolumeSize),
+	}
 }
 
 // volumeSize returns a GiB scaled value from a resource quantity or nil if the resource quantity passed in is nil

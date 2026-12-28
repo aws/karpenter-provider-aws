@@ -68,6 +68,7 @@ const (
 	ConditionReasonKubeletExpressionInvalid               = "KubeletExpressionInvalid"
 	ConditionReasonKubeletExpressionEvalFailed            = "KubeletExpressionEvaluationFailed"
 	ConditionReasonNodeClassCELDisabled                   = "NodeClassCELDisabled"
+	ConditionReasonInvalidBlockDeviceMappings             = "InvalidBlockDeviceMappings"
 	ConditionReasonBlockDeviceMappingExpressionInvalid    = "BlockDeviceMappingExpressionInvalid"
 	ConditionReasonBlockDeviceMappingExpressionEvalFailed = "BlockDeviceMappingExpressionEvaluationFailed"
 	ConditionReasonUnsupportedKubeletConfiguration        = "UnsupportedKubeletConfiguration"
@@ -204,6 +205,15 @@ func (v *Validation) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 			err.Error(),
 		)
 		return reconcile.Result{}, reconcile.TerminalError(fmt.Errorf("validating kubelet expressions, %w", err))
+	}
+
+	if err := validateBlockDeviceMappings(nodeClass.Spec.BlockDeviceMappings); err != nil {
+		nodeClass.StatusConditions(status.WithClock(v.clk)).SetFalse(
+			v1.ConditionTypeValidationSucceeded,
+			ConditionReasonInvalidBlockDeviceMappings,
+			err.Error(),
+		)
+		return reconcile.Result{}, nil
 	}
 
 	for _, bdm := range nodeClass.Spec.BlockDeviceMappings {
@@ -779,6 +789,27 @@ func validateKubeletExpressions(celEnv *kubeletcel.CELEnvironment, kc *v1.Parsed
 		}
 	}
 	return nil
+}
+
+// validateBlockDeviceMappings rejects entries that no instance can launch with. Karpenter only maps EBS volumes, so an
+// entry without ebs describes nothing to attach, and EC2 rejects a mapping without a device name for every AMI family.
+//
+// This is a status condition rather than a CRD rule so that it also covers EC2NodeClasses that are already stored, and
+// clusters whose CRDs are upgraded separately from the controller.
+func validateBlockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) error {
+	var messages []string
+	for i, bdm := range blockDeviceMappings {
+		if bdm == nil || lo.FromPtr(bdm.DeviceName) == "" {
+			messages = append(messages, fmt.Sprintf("spec.blockDeviceMappings[%d].deviceName: must be set", i))
+		}
+		if bdm == nil || bdm.EBS == nil {
+			messages = append(messages, fmt.Sprintf("spec.blockDeviceMappings[%d].ebs: must be set", i))
+		}
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(messages, "; "))
 }
 
 // validateKubeletFieldsSupported rejects kubelet config the NodeClass' AMI family won't fully apply.
