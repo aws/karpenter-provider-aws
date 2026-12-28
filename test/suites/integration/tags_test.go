@@ -76,7 +76,7 @@ var _ = Describe("Tags", func() {
 			pod := coretest.Pod()
 			env.ExpectCreated(pod, nodeClass, nodePool)
 			env.EventuallyExpectHealthy(pod)
-			env.ExpectCreatedNodeCount("==", 1)
+			env.EventuallyExpectCreatedNodeCount("==", 1)
 			instance := env.GetInstance(pod.Spec.NodeName)
 			Expect(instance.SpotInstanceRequestId).ToNot(BeNil())
 			spotInstanceRequest := env.GetSpotInstance(lo.FromPtr(instance.SpotInstanceRequestId))
