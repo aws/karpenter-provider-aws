@@ -161,7 +161,7 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 					KubernetesNetworkConfig: &ekstypes.KubernetesNetworkConfigResponse{
 						ServiceIpv6Cidr: lo.ToPtr("2001:db8::/64"),
 					},
-					Version: lo.ToPtr("1.30"),
+					Version: lo.ToPtr("1.32"),
 				},
 			})
 			nodeClass.Spec.AMIFamily = lo.ToPtr(v1.AMIFamilyAL2023)
@@ -1092,6 +1092,7 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			awsEnv.LaunchTemplateProvider,
 			awsEnv.CapacityReservationProvider,
 			awsEnv.PlacementGroupProvider,
+			awsEnv.RootVolumeProvider,
 			awsEnv.EC2API,
 			awsEnv.ValidationCache,
 			awsEnv.RecreationCache,

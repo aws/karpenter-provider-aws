@@ -78,6 +78,13 @@ Limits specified on the nodepool that restrict the quantity of resources provisi
   - `resource_type` — The Kubernetes resource type, e.g. `cpu`, `memory`, `pods`.
   - `nodepool` — The name of the NodePool that owns the resource.
 
+### `karpenter_nodepools_drift_backoff_seconds`
+Seconds remaining in the current drift replacement back-off window for a NodePool. The series is present only while the NodePool is backed off and is removed once it becomes eligible again (absent == not backing off). Labeled by NodePool.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `nodepool` — The name of the NodePool that owns the resource.
+
 ### `karpenter_nodepools_cost_tracker_errors_total`
 Number of errors encountered during cost tracking operations. Labeled by nodepool.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
@@ -111,7 +118,7 @@ Number of unhealthy nodeclaims disrupted in total by node repair. Labeled by the
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: ALPHA
 - Dimensions:
-  - `condition` — The node status condition type that triggered node repair disruption.
+  - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
   - `nodepool` — The name of the NodePool that owns the resource.
   - `capacity_type` — The capacity type of the instance.
     - `on-demand` — On-demand capacity.
@@ -343,24 +350,68 @@ Node system daemon overhead are the resources reserved for system overhead, the 
   - `managed`
   - `resource_type` — The Kubernetes resource type, e.g. `cpu`, `memory`, `pods`.
 
+### `karpenter_nodes_repair_past_due_time_seconds`
+How long a node has been past due on repair, or 0 while it isn't. Every node that Karpenter manages in a NodePool reports a value. Not reported when node repair is off, with --legacy-node-repair, or before cluster state first syncs. A node's deadline is 15 minutes after the first of its repair policies becomes eligible. If its NodeClaim or any policy eligible at that time sets a termination grace period, the shortest one is added. A node becomes past due once its deadline has passed. It stays past due while any repair policy is eligible, even if the condition that set its deadline recovers. Nodes with the do-not-repair annotation report 0, and so do nodes that repair is rebooting with a time limit on the drain. With no such limit, a rebooting node becomes past due once its deadline has passed and the reboot has run for 15 minutes. The condition and blocked_reason labels are empty while the node isn't past due.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `node_name` — The name of the node.
+  - `phase` — The node's lifecycle phase, e.g. `Pending`, `Running`.
+  - `managed`
+  - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
+  - `blocked_reason` — Why node repair hasn't finished with a past-due node. Values other than `replacing`, `rebooting` and `deleting` are as of the last time repair ran.
+    - `blocking-pods` — The node has pods that block eviction, such as pods with the do-not-disrupt annotation or pods whose PodDisruptionBudget allows no disruptions right now. Neither its NodeClaim nor its eligible repair policies set a termination grace period.
+    - `breaker` — Repair is paused for the NodePool because more than 20% of its nodes, rounded up, have a condition that matches a repair policy. A node counts even while it is initializing, and even before the policy is eligible.
+    - `budget` — The NodePool's disruption budgets allow no more Unhealthy disruptions right now, because a budget that applies to Unhealthy is zero or used up, or any of its budgets is misconfigured.
+    - `no-replacement` — Repair can't launch a replacement or terminate the node first. Some pods, on this node or another node being deleted, can't be scheduled elsewhere. Or the node's static NodePool is at its node limit or its capacity reservations are full.
+    - `waiting-on-initialization` — Some of the node's pods would move to a node that is still initializing, so repair waits for it. A long wait means the other node is stuck initializing.
+    - `replacing` — A disruption, usually repair's, will delete the node once its replacement, if any, has initialized. If that fails or takes too long, repair checks the node again.
+    - `rebooting` — Repair is rebooting the node with no time limit on the drain, since neither its NodeClaim nor its eligible repair policies set a termination grace period. The reboot can wait forever on a pod that can't be evicted.
+    - `deleting` — The node is being deleted for any reason, including a failed reboot.
+    - `unknown` — Repair gave no reason for the node the last time it ran. For example, it acted on another node first, hit an error, or skipped the node for a reason it doesn't report.
+
+### `karpenter_nodes_repair_past_due_duration_seconds`
+How long a node was past due on repair, as karpenter_nodes_repair_past_due_time_seconds defines it. Labeled by the nodepool and condition the node last had while past due. Recorded each time a node stops being past due: it is gone, it recovers, repair starts a reboot with a time limit on the drain, a reboot succeeds, or repair stops acting on it, such as for the do-not-repair annotation. A node that stops being past due while Karpenter is down isn't recorded. Not recorded when node repair is off, with --legacy-node-repair, or before cluster state first syncs.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `nodepool` — The name of the NodePool that owns the resource.
+  - `condition` — The node condition type that node repair acts on, in snake case, e.g. `ready` for `Ready`.
+
 ### `karpenter_nodes_reboots_total`
-Number of node reboots carried out by Karpenter, labeled by terminal result (succeeded, provider_error, recovery_timeout).
+Number of node reboots carried out by Karpenter, labeled by terminal result (succeeded, provider_error, recovery_timeout) and the disruption reason that committed the reboot.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: BETA
 - Dimensions:
   - `result`
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_reboot_recovery_duration_seconds`
-Time from issuing a reboot until the node proved a new boot and rejoined (bootID changed + Ready). Recorded on successful reboots only.
+Time from issuing a reboot until the node proved a new boot and rejoined (bootID changed + Ready), labeled by the disruption reason that committed the reboot. Recorded on successful reboots only.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
+- Dimensions:
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_reboot_duration_seconds`
-Duration of the full reboot action from request to terminal outcome, labeled by result.
+Duration of the full reboot action from request to terminal outcome, labeled by result and the disruption reason that committed the reboot.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
 - Dimensions:
   - `result`
+  - `reason` — The voluntary-disruption reason.
+    - `underutilized` — The node was underutilized.
+    - `empty` — The node had no workload pods.
+    - `drifted` — The node drifted from its desired specification.
+    - `unhealthy` — The node failed a node-repair health check.
 
 ### `karpenter_nodes_lifetime_duration_seconds`
 The lifetime duration of the nodes since creation.
@@ -906,6 +957,13 @@ Number of nodes eligible for disruption by Karpenter. Labeled by disruption reas
     - `drifted` — The node drifted from its desired specification.
     - `unhealthy` — The node failed a node-repair health check.
 
+### `karpenter_voluntary_disruption_drift_backoffs_total`
+The number of times a NodePool entered or escalated drift replacement back-off after an unrecoverable failure. Labeled by NodePool.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: ALPHA
+- Dimensions:
+  - `nodepool` — The name of the NodePool that owns the resource.
+
 ### `karpenter_voluntary_disruption_decisions_total`
 Number of disruption decisions performed. Labeled by disruption decision, reason, and consolidation type.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
@@ -950,7 +1008,7 @@ Number of disruption decisions performed by nodepool. Labeled by nodepool name, 
     - `empty` — Consolidation that removes empty nodes.
 
 ### `karpenter_voluntary_disruption_decision_evaluation_duration_seconds`
-Duration of the disruption decision evaluation process in seconds. Labeled by method and consolidation type.
+Duration of the disruption decision evaluation process in seconds. Labeled by reason and consolidation type.
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: BETA
 - Dimensions:
@@ -965,7 +1023,7 @@ Duration of the disruption decision evaluation process in seconds. Labeled by me
     - `empty` — Consolidation that removes empty nodes.
 
 ### `karpenter_voluntary_disruption_consolidation_timeouts_total`
-Number of times the Consolidation algorithm has reached a timeout. Labeled by consolidation type.
+Number of times the Consolidation algorithm has reached a timeout. Labeled by consolidation type and which timeout was hit.
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: BETA
 - Dimensions:
@@ -973,6 +1031,9 @@ Number of times the Consolidation algorithm has reached a timeout. Labeled by co
     - `multi` — Consolidation that considers removing multiple nodes at once.
     - `single` — Consolidation that considers removing a single node.
     - `empty` — Consolidation that removes empty nodes.
+  - `timeout_scope` — Which timeout the consolidation algorithm hit.
+    - `candidate_loop` — The algorithm's overall wall-clock budget was exhausted between candidates, so the remaining candidates were not evaluated.
+    - `scheduling_simulation` — A single candidate's scheduling simulation hit its own deadline before finishing, so that candidate was not evaluated.
 
 ## Scheduler Metrics
 
@@ -980,8 +1041,6 @@ Number of times the Consolidation algorithm has reached a timeout. Labeled by co
 The number of unschedulable Pods.
 - Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
 - Stability Level: ALPHA
-- Dimensions:
-  - `controller` — The name of the controller that emitted the metric.
 
 ### `karpenter_scheduler_unfinished_work_seconds`
 How many seconds of work has been done that is in progress and hasn't been observed by scheduling_duration_seconds.
@@ -990,6 +1049,13 @@ How many seconds of work has been done that is in progress and hasn't been obser
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
   - `scheduling_id` — A unique identifier for a scheduling simulation run.
+
+### `karpenter_scheduler_topology_build_duration_seconds`
+Duration of building the cluster topology used by scheduling simulations in seconds.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `controller` — The name of the controller that emitted the metric.
 
 ### `karpenter_scheduler_scheduling_duration_seconds`
 Duration of scheduling simulations used for deprovisioning and provisioning in seconds.
@@ -1107,6 +1173,26 @@ Current count of nodes in cluster state
 
 ## Cloudprovider Metrics
 
+### `karpenter_cloudprovider_root_volume_replacement_tasks_total`
+Number of replace root volume tasks Karpenter created whose outcome is known, dimensioned by outcome. A task that fails after detaching the root volume is counted when EC2 reports it failing-detached.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: ALPHA
+- Dimensions:
+  - `outcome` — The outcome of the replace root volume task. See https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceRootVolumeTask.html.
+    - `succeeded` — The replacement root volume is attached and the instance is available.
+    - `failed` — The task failed and the original root volume is still attached.
+    - `failed_detached` — The task failed after detaching the root volume: it is failing-detached or failed-detached.
+
+### `karpenter_cloudprovider_root_volume_replacement_task_duration_seconds`
+Time from a replace root volume task's start to its completion as reported by EC2, dimensioned by outcome.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `outcome` — The outcome of the replace root volume task. See https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceRootVolumeTask.html.
+    - `succeeded` — The replacement root volume is attached and the instance is available.
+    - `failed` — The task failed and the original root volume is still attached.
+    - `failed_detached` — The task failed after detaching the root volume: it is failing-detached or failed-detached.
+
 ### `karpenter_cloudprovider_instance_type_offering_price_estimate`
 Instance type offering estimated hourly price used when making informed decisions on node cost calculation, based on instance type, capacity type, and zone.
 - Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
@@ -1172,7 +1258,7 @@ Total number of errors returned from CloudProvider calls.
 - Stability Level: BETA
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
-  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.
+  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `GetDriftStatus`.
   - `provider` — The name of the cloud provider implementation.
   - `error` — The category of error returned by the CloudProvider call.
     - `NodeClaimNotFoundError` — The NodeClaim's backing instance was not found.
@@ -1187,7 +1273,7 @@ Duration of cloud provider method calls. Labeled by the controller, method name 
 - Stability Level: BETA
 - Dimensions:
   - `controller` — The name of the controller that emitted the metric.
-  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.
+  - `method` — The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `GetDriftStatus`.
   - `provider` — The name of the cloud provider implementation.
 
 ## Cloudprovider Batcher Metrics
@@ -1205,6 +1291,60 @@ Size of the request batch per batcher
 - Stability Level: BETA
 - Dimensions:
   - `batcher` — The name of the request batcher the metric was recorded for, e.g. `create_fleet`, `terminate_instances`.
+
+## Capacity Reservation Migration Metrics
+
+### `karpenter_capacity_reservation_migration_ineligible`
+Number of on-demand or orphaned nodes not moved in the last pass, by reason.
+- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
+- Stability Level: ALPHA
+- Dimensions:
+  - `reason` — Why a node is not moved.
+    - `preference_open` — The instance has capacity reservation preference open, which EC2 can't re-target.
+    - `no_compatible_cr` — No capacity reservation selected by the EC2NodeClass matches the instance.
+    - `nodepool_incompatible` — The NodePool requirements don't allow the reserved labels.
+    - `no_capacity` — Every compatible capacity reservation is full.
+    - `pod_incompatible` — A pod on the node requires labels the reserved node wouldn't have.
+    - `waiting_for_target` — EC2 queued the node for its target capacity reservation, which is full. EC2 covers it when a slot frees, and rejects moving it elsewhere.
+
+### `karpenter_capacity_reservation_migration_coverage_duration_seconds`
+Seconds from the first pass that saw a node could move into a capacity reservation to the pass that relabeled it reserved. The time restarts when the move stops being possible: no free compatible slot, the node became ineligible, or EC2 denied the call. Passes run about once a minute, so a value can be off by up to a minute.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `case` — Why the node was moved.
+    - `on_demand` — An on-demand node, timed from the first pass that found a free compatible slot it could move into.
+    - `orphaned` — A node whose targeted capacity reservation expired or was canceled, timed from the first pass that saw EC2 no longer covers it.
+
+### `karpenter_capacity_reservation_migration_attempts_total`
+Number of ModifyInstanceCapacityReservationAttributes calls made to move a running node into a capacity reservation.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: ALPHA
+- Dimensions:
+  - `result` — The outcome of the ModifyInstanceCapacityReservationAttributes call.
+    - `success` — EC2 accepted the new target.
+    - `unauthorized` — The controller role lacks ec2:ModifyInstanceCapacityReservationAttributes.
+    - `throttled` — EC2 throttled the request.
+    - `error` — Any other error. EC2 may still have applied a call that failed with a server error; the next DescribeInstances decides.
+
+## AWS Api Metrics
+
+### `karpenter_aws_api_request_throttles_total`
+Number of AWS API request attempts throttled by AWS, including attempts the SDK retried successfully. Labeled by service and action.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: BETA
+- Dimensions:
+  - `service` — The AWS service, for example EC2 or SSM.
+  - `action` — The AWS API action, for example DescribeCapacityReservations.
+
+### `karpenter_aws_api_request_errors_total`
+Number of AWS API request attempts that failed with an error other than throttling, including attempts the SDK retried. Labeled by service, action and the AWS error code.
+- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
+- Stability Level: BETA
+- Dimensions:
+  - `service` — The AWS service, for example EC2 or SSM.
+  - `action` — The AWS API action, for example DescribeCapacityReservations.
+  - `code` — The AWS error code, for example InsufficientInstanceCapacity or UnauthorizedOperation.
 
 ## Controller Runtime Metrics
 
@@ -1266,6 +1406,19 @@ Maximum number of concurrent reconciles per controller
 Total number of conversion webhook panics
 - Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
 - Stability Level: STABLE
+
+### `controller_runtime_client_consistency_wait_duration_seconds`
+Length of time waiting for the cache to observe writes before serving reads.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: STABLE
+- Dimensions:
+  - `operation` — The client read operation that waited for the cache.
+    - `get`
+    - `list`
+  - `result` — The outcome of waiting for the cache to observe prior writes.
+    - `success`
+    - `error`
+    - `timeout`
 
 ### `controller_runtime_active_workers`
 Number of currently used workers per controller
@@ -1333,109 +1486,6 @@ Total number of adds handled by workqueue
   - `name` — The name of the workqueue, typically the owning controller's name.
   - `controller` — The name of the controller that emitted the metric.
 
-## Termination Metrics
-
-### `operator_termination_duration_seconds`
-The amount of time taken by an object to terminate completely.
-- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
-- Stability Level: DEPRECATED
-- Dimensions:
-  - `group` — The API group of the object the metric describes, e.g. `karpenter.sh`.
-  - `kind` — The Kind of the object the metric describes, e.g. `NodeClaim`.
-    - `EC2NodeClass`
-    - `NodeClaim`
-    - `NodePool`
-
-### `operator_termination_current_time_seconds`
-The current amount of time in seconds that an object has been in terminating state.
-- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
-- Stability Level: DEPRECATED
-- Dimensions:
-  - `namespace` — The namespace of the object the metric describes.
-  - `name` — The name of the object the metric describes.
-  - `group` — The API group of the object the metric describes, e.g. `karpenter.sh`.
-  - `kind` — The Kind of the object the metric describes, e.g. `NodeClaim`.
-    - `EC2NodeClass`
-    - `NodeClaim`
-    - `NodePool`
-
-## Status Condition Metrics
-
-### `operator_status_condition_transitions_total`
-The count of transitions of a given object, type and status.
-- Type: [Counter](https://prometheus.io/docs/concepts/metric_types/#counter)
-- Stability Level: DEPRECATED
-- Dimensions:
-  - `type` — The type dimension. For status-condition metrics it is the status condition type (e.g. `Ready`); for event metrics it is the Kubernetes event type (`Normal` or `Warning`).
-  - `status` — The status of a status condition (e.g. the `Ready` condition). For transition metrics this is the state being left.
-    - `True` — The condition holds.
-    - `False` — The condition does not hold.
-    - `Unknown` — The condition's state has not yet been determined.
-  - `reason` — The reason dimension. For status-condition metrics it is the condition reason; for event metrics it is the Kubernetes event reason.
-  - `group` — The API group of the object the metric describes, e.g. `karpenter.sh`.
-  - `kind` — The Kind of the object the metric describes, e.g. `NodeClaim`.
-    - `EC2NodeClass`
-    - `NodeClaim`
-    - `NodePool`
-
-### `operator_status_condition_transition_seconds`
-The amount of time a condition was in a given state (status) before transitioning to another state (to_status). e.g. Alarm := P99(Updated=False) > 5 minutes
-- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
-- Stability Level: DEPRECATED
-- Dimensions:
-  - `type` — The type dimension. For status-condition metrics it is the status condition type (e.g. `Ready`); for event metrics it is the Kubernetes event type (`Normal` or `Warning`).
-  - `status` — The status of a status condition (e.g. the `Ready` condition). For transition metrics this is the state being left.
-    - `True` — The condition holds.
-    - `False` — The condition does not hold.
-    - `Unknown` — The condition's state has not yet been determined.
-  - `to_status` — The status a condition transitioned to, for transition metrics.
-    - `True` — The condition holds.
-    - `False` — The condition does not hold.
-    - `Unknown` — The condition's state has not yet been determined.
-  - `group` — The API group of the object the metric describes, e.g. `karpenter.sh`.
-  - `kind` — The Kind of the object the metric describes, e.g. `NodeClaim`.
-    - `EC2NodeClass`
-    - `NodeClaim`
-    - `NodePool`
-
-### `operator_status_condition_current_status_seconds`
-The current amount of time in seconds that a status condition has been in a specific state. Alarm := P99(Updated=Unknown) > 5 minutes
-- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
-- Stability Level: DEPRECATED
-- Dimensions:
-  - `namespace` — The namespace of the object the metric describes.
-  - `name` — The name of the object the metric describes.
-  - `type` — The type dimension. For status-condition metrics it is the status condition type (e.g. `Ready`); for event metrics it is the Kubernetes event type (`Normal` or `Warning`).
-  - `status` — The status of a status condition (e.g. the `Ready` condition). For transition metrics this is the state being left.
-    - `True` — The condition holds.
-    - `False` — The condition does not hold.
-    - `Unknown` — The condition's state has not yet been determined.
-  - `reason` — The reason dimension. For status-condition metrics it is the condition reason; for event metrics it is the Kubernetes event reason.
-  - `group` — The API group of the object the metric describes, e.g. `karpenter.sh`.
-  - `kind` — The Kind of the object the metric describes, e.g. `NodeClaim`.
-    - `EC2NodeClass`
-    - `NodeClaim`
-    - `NodePool`
-
-### `operator_status_condition_count`
-The number of a condition for a given object, type and status. e.g. Alarm := Available=False > 0
-- Type: [Gauge](https://prometheus.io/docs/concepts/metric_types/#gauge)
-- Stability Level: DEPRECATED
-- Dimensions:
-  - `namespace` — The namespace of the object the metric describes.
-  - `name` — The name of the object the metric describes.
-  - `type` — The type dimension. For status-condition metrics it is the status condition type (e.g. `Ready`); for event metrics it is the Kubernetes event type (`Normal` or `Warning`).
-  - `status` — The status of a status condition (e.g. the `Ready` condition). For transition metrics this is the state being left.
-    - `True` — The condition holds.
-    - `False` — The condition does not hold.
-    - `Unknown` — The condition's state has not yet been determined.
-  - `reason` — The reason dimension. For status-condition metrics it is the condition reason; for event metrics it is the Kubernetes event reason.
-  - `group` — The API group of the object the metric describes, e.g. `karpenter.sh`.
-  - `kind` — The Kind of the object the metric describes, e.g. `NodeClaim`.
-    - `EC2NodeClass`
-    - `NodeClaim`
-    - `NodePool`
-
 ## Client Go Metrics
 
 ### `client_go_request_total`
@@ -1451,7 +1501,18 @@ Request latency in seconds. Broken down by verb, group, version, kind, and subre
 - Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
 - Stability Level: STABLE
 - Dimensions:
-  - `verb` — The HTTP verb of the Kubernetes API request, e.g. `GET`, `POST`.
+  - `verb` — The action of the Kubernetes API request, e.g. `GET`, `LIST`, `CREATE`, `UPDATE`.
+  - `group` — The API group of the request's target resource.
+  - `version` — The API version of the request's target resource.
+  - `kind` — The kind of the request's target resource.
+  - `subresource` — The subresource of the request, if any.
+
+### `client_go_rate_limiter_duration_seconds`
+Time spent waiting on the client-side rate limiter before sending a Kubernetes API request. Broken down by verb, group, version, kind, and subresource.
+- Type: [Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram)
+- Stability Level: ALPHA
+- Dimensions:
+  - `verb` — The action of the Kubernetes API request, e.g. `GET`, `LIST`, `CREATE`, `UPDATE`.
   - `group` — The API group of the request's target resource.
   - `version` — The API version of the request's target resource.
   - `kind` — The kind of the request's target resource.

@@ -175,7 +175,21 @@ type EC2NodeClassSpec struct {
 	// CPUOptions defines the CPU options for the instance.
 	// +optional
 	CPUOptions *CPUOptions `json:"cpuOptions,omitempty"`
+	// AMIDriftAction controls how Karpenter resolves AMI drift. ReplaceNode, the default, replaces the node.
+	// ReplaceRootVolume replaces the instance's root volume from the new AMI in place, when AMI drift is the
+	// only drift and every in-place check passes; otherwise the node is replaced.
+	// +kubebuilder:validation:Enum:={ReplaceNode,ReplaceRootVolume}
+	// +optional
+	AMIDriftAction *AMIDriftAction `json:"amiDriftAction,omitempty" hash:"ignore"`
 }
+
+// AMIDriftAction controls how Karpenter resolves AMI drift.
+type AMIDriftAction string
+
+const (
+	AMIDriftActionReplaceNode       AMIDriftAction = "ReplaceNode"
+	AMIDriftActionReplaceRootVolume AMIDriftAction = "ReplaceRootVolume"
+)
 
 // SubnetSelectorTerm defines selection logic for a subnet used by Karpenter to launch nodes.
 // If multiple fields are used for selection, the requirements are ANDed.
@@ -613,6 +627,10 @@ func (in *EC2NodeClass) specWithNormalizedVolumeSizes() EC2NodeClassSpec {
 		}
 	}
 	return spec
+}
+
+func (in *EC2NodeClass) ReplacesRootVolumeOnAMIDrift() bool {
+	return lo.FromPtr(in.Spec.AMIDriftAction) == AMIDriftActionReplaceRootVolume
 }
 
 func (in *EC2NodeClass) LegacyInstanceProfileName(clusterName, region string) string {

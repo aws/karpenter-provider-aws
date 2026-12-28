@@ -60,6 +60,9 @@ spec:
   # May be omitted when using an `alias` amiSelectorTerm, otherwise required.
   amiFamily: AL2
 
+  # Optional, how nodes drifted only by their AMI are updated, ReplaceNode when unset
+  amiDriftAction: ReplaceNode
+
   # Required, discovers subnets to attach to instances
   # Each term in the array of subnetSelectorTerms is ORed together
   # Within a single term, all conditions are ANDed
@@ -397,7 +400,7 @@ You should be aware of the CPU and memory default calculation when using Custom 
 {{% alert title="Feature Gate Required" color="warning" %}}
 Expression support is behind the AWS-specific `NodeClassCEL` [feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}), which is disabled by default. Enable it with `--aws-feature-gates NodeClassCEL=true` (Helm: `settings.awsFeatureGates.nodeClassCEL: true`).
 
-While the gate is disabled, a NodeClass that carries an expression is rejected. Its `ValidationSucceeded` status condition is set to `False` with reason `KubeletExpressionsDisabled`, and no nodes launch from it. A NodeClass whose kubelet fields are all static literals is unaffected.
+While the gate is disabled, a NodeClass that carries an expression is rejected. Its `ValidationSucceeded` status condition is set to `False` with reason `NodeClassCELDisabled`, and no nodes launch from it. A NodeClass whose kubelet fields and volume sizes are all static values is unaffected.
 {{% /alert %}}
 
 Each field independently accepts either its usual static value or an expression string, there is no separate expression field.
@@ -1035,6 +1038,30 @@ Specify using custom ssm parameter name or ARN:
 When using a custom SSM parameter, you'll need to expand the `ssm:GetParameter` permissions on the Karpenter IAM role to include your custom parameter, as the default policy only allows access to the AWS public parameters.
 {{% /alert %}}
 
+## spec.amiDriftAction
+
+<i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Alpha]({{<ref "../reference/settings#aws-specific-feature-gates" >}})
+
+`amiDriftAction` controls how Karpenter resolves [drift]({{<ref "./disruption/#drift" >}}) caused only by the EC2NodeClass resolving a new AMI.
+
+| Value | Behavior |
+|-------|----------|
+| `ReplaceNode` | Default when unset. Karpenter launches a replacement node and terminates the drifted one, as it does for every other drift. |
+| `ReplaceRootVolume` | Karpenter drains the node and replaces the root volume of the running instance with one restored from the new AMI, through a reboot. The instance, its instance-store volumes, its other EBS volumes and its capacity reservation are kept. Nodes that don't qualify are replaced as with `ReplaceNode`. |
+
+```yaml
+spec:
+  amiDriftAction: ReplaceRootVolume
+```
+
+Changing `amiDriftAction` doesn't drift nodes on its own.
+
+`ReplaceRootVolume` takes effect only when both the `ReplaceRootVolume` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) and the `InPlaceDrift` [feature gate]({{<ref "../reference/settings#feature-gates" >}}) are enabled.
+While either gate is disabled, Karpenter treats the field as `ReplaceNode`, leaves `inPlaceUpgrade` unset in [`status.amis`]({{< ref "#statusamis" >}}), and records an `InPlaceUpgradeInactive` warning event on the EC2NodeClass.
+While both are enabled, Karpenter reports which AMIs nodes can move to in place in [`status.amis`]({{< ref "#statusamis" >}}), and whether the controller may replace root volumes in the `InPlaceUpgradeAuthorized` [status condition]({{< ref "#statusconditions" >}}).
+
+For when to choose `ReplaceRootVolume`, the permissions it needs, which nodes qualify and what happens during a replacement, see [Updating AMIs In Place]({{< relref "../tasks/managing-amis#updating-amis-in-place" >}}).
+
 ## spec.capacityReservationSelectorTerms
 
 <i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Beta]({{<ref "../reference/settings#feature-gates" >}})
@@ -1051,8 +1078,13 @@ This can be further restricted by specifying an owner ID.
 
 For more information on utilizing ODCRs with Karpenter, refer to the [Utilizing ODCRs Task]({{< relref "../tasks/odcrs" >}}).
 
+With the alpha `ReservedCapacityMigration` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}), Karpenter also moves running on-demand nodes into the reservations these terms select, without replacing them.
+Selecting a reservation fills its free slots with running nodes that fit, and removing a reservation from these terms drifts the nodes that migrated into it.
+See [Migrating Running Nodes into Capacity Reservations]({{< relref "../tasks/odcrs#migrating-running-nodes-into-capacity-reservations" >}}).
+
 {{% alert title="Note" color="primary" %}}
 Note that the IAM role Karpenter assumes should have a permissions policy associated with it that grants it permissions to use the [ec2:DescribeCapacityReservations](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html#amazonec2-DescribeCapacityReservations) action to discover capacity reservations and the [ec2:RunInstances](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html#amazonec2-RunInstances) action to run instances in those capacity reservations.
+With `ReservedCapacityMigration`, it also needs [ec2:ModifyInstanceCapacityReservationAttributes](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) to move running instances into them.
 {{% /alert %}}
 
 #### Examples
@@ -1241,6 +1273,10 @@ spec:
         volumeInitializationRate: 100
 ```
 
+`volumeType` accepts `standard`, `gp2`, `gp3`, `gp3a`, `io1`, `io2`, `io2a`, `st1` and `sc1`. `gp3a` and `io2a` are [EBS Adaptive Volumes](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#ebs-adaptive-volumes), billed for the data stored rather than the provisioned size. `gp3a` performance is billed separately from storage, with no included baseline, so set `iops` (1,000 to 80,000) and `throughput` (125 to 2,000 MiB/s) to what the workload needs. If unset, EC2 provisions 3,000 IOPS and 125 MiB/s. `io2a` requires `iops`. EBS recommends `gp3` for volumes under 250 GiB such as root volumes.
+
+Adaptive Volumes are not available in every region, and are not supported in Local Zones, Wavelength Zones or on Outposts. The EC2NodeClass still becomes `Ready` there, because EC2 accepts the launch template and dry-run launches. Real launches in an unsupported zone, such as a Local Zone, fail with `VolumeTypeNotAvailableInZone`, which Karpenter sets as the reason on the NodeClaim's `Launched` condition. If the NodePool also allows supported zones, EC2 Fleet can launch in those instead. Restrict the NodePool to supported zones with `topology.kubernetes.io/zone` or use subnets only in those zones.
+
 The following blockDeviceMapping defaults are used for each `AMIFamily` if no `blockDeviceMapping` overrides are specified in the `EC2NodeClass`
 
 ### AL2
@@ -1297,6 +1333,22 @@ spec:
 ### Custom
 
 The `Custom` AMIFamily ships without any default `blockDeviceMappings`.
+
+### Sizing volumes per instance type with CEL
+
+An EBS device's `volumeSize` may be a quantity or a [CEL](https://cel.dev) expression evaluated for each instance type that returns the volume size in GiB. Expressions require the `NodeClassCEL` feature gate. Available variables are `instance_type`, `vcpus`, `memory_mib`, `default_enis`, `ips_per_eni` and `max_pods`, plus the `min()` and `max()` functions. Results must be between 1 and 59000 and within the range supported by the device's `volumeType` (for example 1-16384 for `gp2`); fractional results are truncated.
+
+The same resolved size is used for the node's `ephemeral-storage` capacity and the launch template, so instance types resolving to different sizes get different launch templates.
+
+```yaml
+spec:
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      rootVolume: true
+      ebs:
+        volumeSize: "min(max(vcpus * 20, 50), 500)"
+        volumeType: gp3
+```
 
 ## spec.networkInterfaces
 
@@ -1866,7 +1918,7 @@ spec:
 
 The example uses `@latest` for brevity; follow the [AMI pinning guidance]({{< ref "../tasks/managing-amis#pinning-amis" >}}) for production.
 
-For detailed configuration examples, including the default device-plugin label and expected extended resources, see [Using Nitro Enclaves]({{< ref "../tasks/nitro-enclaves" >}}).
+For detailed configuration examples, including the default device-plugin label and expected extended resources, see [Using Nitro Enclaves]({{< ref "../tasks/nitro-enclaves" >}}) and the [AL2023 Nitro Enclaves user data example](https://github.com/aws/karpenter-provider-aws/blob/v1.16.0/examples/v1/al2023-nitro-enclaves-custom-userdata.yaml).
 
 ## spec.ipPrefixCount
 
@@ -1920,6 +1972,39 @@ status:
 ## status.amis
 
 [`status.amis`]({{< ref "#statusamis" >}}) contains the resolved `id`, `name`, `requirements`, and the `deprecated` status of either the default AMIs for the [`spec.amiFamily`]({{< ref "#specamifamily" >}}) or the AMIs selected by the [`spec.amiSelectorTerms`]({{< ref "#specamiselectorterms" >}}) if this field is specified. The `deprecated` status will be shown for resolved AMIs that are deprecated.
+
+When [`spec.amiDriftAction`]({{< ref "#specamidriftaction" >}}) is `ReplaceRootVolume` and the `ReplaceRootVolume` and `InPlaceDrift` feature gates are enabled, each AMI also reports `inPlaceUpgrade`, the result of the AMI checks for [in-place AMI updates]({{< relref "../tasks/managing-amis#which-nodes-are-updated-in-place" >}}):
+
+| Field | Description |
+|-------|-------------|
+| `supported` | `true` when nodes can move to this AMI by replacing their root volume, subject to the per-node checks. |
+| `reason` | Set when `supported` is `false`: `ProductCodes` (the AMI has AWS Marketplace product codes), `SnapshotNotReadable` (the account can't create a volume from the AMI's root snapshot), `Unknown` or `ChecksIncomplete`. |
+| `message` | Names the check that couldn't complete, when `reason` is `Unknown` or `ChecksIncomplete`. |
+
+`Unknown` means a check couldn't complete, and drifted nodes wait. After 15 minutes it becomes `ChecksIncomplete`, and drifted nodes are replaced. Karpenter keeps those 15 minutes in memory rather than in the status, so a controller restart or leader change starts them again, unless the AMI already reports `ChecksIncomplete`.
+
+```yaml
+status:
+  amis:
+  - id: ami-0abc
+    name: custom-ami-amd64
+    requirements: [...]
+    inPlaceUpgrade:
+      supported: true
+  - id: ami-0def
+    name: custom-ami-arm64
+    requirements: [...]
+    inPlaceUpgrade:
+      supported: false
+      reason: SnapshotNotReadable
+  - id: ami-0jkl
+    name: golden-ami-arm64
+    requirements: [...]
+    inPlaceUpgrade:
+      supported: false
+      reason: Unknown
+      message: checking the root snapshot's permissions failed
+```
 
 #### Examples
 
@@ -2063,16 +2148,19 @@ NodeClasses have the following status conditions:
 | ValidationSucceeded  | EC2NodeClass validation succeeded.                                                                                                                                                                                                |
 | PlacementGroupReady  | Referenced placement groups are discovered.                                                                                                                                                                                       |
 | CapacityReservationsReady | Referenced capacity reservations are discovered. Only present when the capacity reservation feature is enabled.                                                                                                                   |
+| InPlaceUpgradeAuthorized | The controller may replace root volumes to resolve AMI drift. Only present when [`spec.amiDriftAction`]({{< ref "#specamidriftaction" >}}) is `ReplaceRootVolume` and the `ReplaceRootVolume` and `InPlaceDrift` feature gates are enabled. Not part of `Ready`; see [Permissions for In-Place Updates]({{< relref "../tasks/managing-amis#permissions-for-in-place-updates" >}}). |
 | Ready                | Top level condition that indicates if the nodeClass is ready. If any of the underlying conditions is `False` then this condition is set to `False` and `Message` on the condition indicates the dependency that was not resolved. |
 
-The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet`]({{< ref "#speckubelet" >}}):
+The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet`]({{< ref "#speckubelet" >}}) and [CEL expressions]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}) in `spec.blockDeviceMappings`:
 
 | Reason                              | Description                                                                                                                                                       |
 |-------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | InvalidKubeletConfiguration         | `spec.kubelet` has an unknown field, a value of the wrong type, or a value that fails Karpenter's semantic checks.                                                |
-| KubeletExpressionsDisabled          | `spec.kubelet` contains a [CEL expression]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}), but the `NodeClassCEL` feature gate is disabled.       |
+| NodeClassCELDisabled                | `spec.kubelet` or `spec.blockDeviceMappings` contains a [CEL expression]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}), but the `NodeClassCEL` feature gate is disabled. |
 | KubeletExpressionInvalid            | A kubelet expression fails to compile or type-check.                                                                                                              |
 | UnsupportedKubeletConfiguration     | `spec.kubelet` sets a field the NodeClass's AMI family doesn't apply. See [AMI Family Support]({{< ref "#ami-family-support" >}}).                               |
 | KubeletExpressionEvaluationFailed   | A kubelet expression fails to evaluate, or produces an unusable value, for at least one known instance type.                                                     |
+| BlockDeviceMappingExpressionInvalid | A `volumeSize` expression in `spec.blockDeviceMappings` fails to compile or type-check. |
+| BlockDeviceMappingExpressionEvaluationFailed | A `volumeSize` expression fails to evaluate, or produces a size outside the range supported by the device's `volumeType`, for at least one known instance type. |
 
 If a NodeClass is not ready, NodePools that reference it through their `nodeClassRef` will not be considered for scheduling.

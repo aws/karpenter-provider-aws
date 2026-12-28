@@ -57,6 +57,15 @@ spec:
                 EC2NodeClassSpec is the top level specification for the AWS Karpenter Provider.
                 This will contain configuration necessary to launch instances in AWS.
               properties:
+                amiDriftAction:
+                  description: |-
+                    AMIDriftAction controls how Karpenter resolves AMI drift. ReplaceNode, the default, replaces the node.
+                    ReplaceRootVolume replaces the instance's root volume from the new AMI in place, when AMI drift is the
+                    only drift and every in-place check passes; otherwise the node is replaced.
+                  enum:
+                    - ReplaceNode
+                    - ReplaceRootVolume
+                  type: string
                 amiFamily:
                   description: |-
                     AMIFamily dictates the UserData format and default BlockDeviceMappings used when generating launch templates.
@@ -702,6 +711,23 @@ spec:
                       id:
                         description: ID of the AMI
                         type: string
+                      inPlaceUpgrade:
+                        description: |-
+                          InPlaceUpgrade reports whether nodes can move to this AMI by replacing their root volume in place.
+                          Set only when amiDriftAction is ReplaceRootVolume.
+                        properties:
+                          message:
+                            description: Message describes the failed check when Reason is Unknown or ChecksIncomplete.
+                            type: string
+                          reason:
+                            description: Reason names the check that failed when Supported is false.
+                            type: string
+                          supported:
+                            description: Supported is true when nodes can move to this AMI in place, subject to per-node checks.
+                            type: boolean
+                        required:
+                          - supported
+                        type: object
                       name:
                         description: Name of the AMI
                         type: string

@@ -82,6 +82,7 @@ func main() {
 		op.PlacementGroupProvider,
 		op.InstanceTypeStore,
 		lo.ToPtr(""),
+		op.RootVolumeProvider,
 	)
 	instanceTypes := lo.Must(cloudProvider.GetInstanceTypes(ctx, nil))
 

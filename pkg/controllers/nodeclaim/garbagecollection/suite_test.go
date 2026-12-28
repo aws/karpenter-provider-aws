@@ -68,7 +68,7 @@ var _ = BeforeSuite(func() {
 	ctx = coreoptions.ToContext(ctx, coretest.Options(coretest.OptionsFields{FeatureGates: coretest.FeatureGates{ReservedCapacity: lo.ToPtr(true)}}))
 	awsEnv = test.NewEnvironment(ctx, env)
 	cloudProvider = cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, events.NewRecorder(&record.FakeRecorder{}),
-		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""))
+		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""), awsEnv.RootVolumeProvider)
 	garbageCollectionController = garbagecollection.NewController(env.Client, cloudProvider)
 })
 
@@ -137,8 +137,8 @@ var _ = Describe("GarbageCollection", func() {
 	})
 
 	It("should delete an instance if there is no NodeClaim owner", func() {
-		// Launch time was 1m ago
-		instance.LaunchTime = aws.Time(time.Now().Add(-time.Minute))
+		// Launch time was 10m ago
+		instance.LaunchTime = aws.Time(time.Now().Add(-10 * time.Minute))
 		awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), *instance)
 
 		ExpectSingletonReconciled(ctx, garbageCollectionController)
@@ -148,8 +148,8 @@ var _ = Describe("GarbageCollection", func() {
 		Expect(karpcloudprovider.IsNodeClaimNotFoundError(err)).To(BeTrue())
 	})
 	It("should delete an instance along with the node if there is no NodeClaim owner (to quicken scheduling)", func() {
-		// Launch time was 1m ago
-		instance.LaunchTime = aws.Time(time.Now().Add(-time.Minute))
+		// Launch time was 10m ago
+		instance.LaunchTime = aws.Time(time.Now().Add(-10 * time.Minute))
 		awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), *instance)
 
 		node := coretest.Node(coretest.NodeOptions{
@@ -198,8 +198,8 @@ var _ = Describe("GarbageCollection", func() {
 					Placement: &ec2types.Placement{
 						AvailabilityZone: aws.String(fake.DefaultRegion),
 					},
-					// Launch time was 1m ago
-					LaunchTime:   aws.Time(time.Now().Add(-time.Minute)),
+					// Launch time was 10m ago
+					LaunchTime:   aws.Time(time.Now().Add(-10 * time.Minute)),
 					InstanceId:   aws.String(instanceID),
 					InstanceType: "m5.large",
 				},
@@ -242,8 +242,8 @@ var _ = Describe("GarbageCollection", func() {
 					Placement: &ec2types.Placement{
 						AvailabilityZone: aws.String(fake.DefaultRegion),
 					},
-					// Launch time was 1m ago
-					LaunchTime:   aws.Time(time.Now().Add(-time.Minute)),
+					// Launch time was 10m ago
+					LaunchTime:   aws.Time(time.Now().Add(-10 * time.Minute)),
 					InstanceId:   aws.String(instanceID),
 					InstanceType: "m5.large",
 				},
@@ -280,12 +280,23 @@ var _ = Describe("GarbageCollection", func() {
 			ExpectExists(ctx, env.Client, nodeClaim)
 		}
 	})
-	It("should not delete an instance if it is within the NodeClaim resolution window (1m)", func() {
+	It("should not delete an instance whose NodeClaim status write may still be pending (5m)", func() {
+		// Launch time was 1m ago: past the previous 30s window, but within 5m
+		instance.LaunchTime = aws.Time(time.Now().Add(-time.Minute))
+		awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), *instance)
+
+		ExpectSingletonReconciled(ctx, garbageCollectionController)
+		awsEnv.InstanceCache.Flush()
+		_, err := cloudProvider.Get(ctx, providerID)
+		Expect(err).NotTo(HaveOccurred())
+	})
+	It("should not delete an instance if it is within the NodeClaim resolution window (5m)", func() {
 		// Launch time just happened
 		instance.LaunchTime = aws.Time(time.Now())
 		awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), *instance)
 
 		ExpectSingletonReconciled(ctx, garbageCollectionController)
+		awsEnv.InstanceCache.Flush()
 		_, err := cloudProvider.Get(ctx, providerID)
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -295,8 +306,8 @@ var _ = Describe("GarbageCollection", func() {
 			return aws.ToString(t.Key) == karpv1.NodePoolLabelKey
 		})
 
-		// Launch time was 1m ago
-		instance.LaunchTime = aws.Time(time.Now().Add(-time.Minute))
+		// Launch time was 10m ago
+		instance.LaunchTime = aws.Time(time.Now().Add(-10 * time.Minute))
 		awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), *instance)
 
 		ExpectSingletonReconciled(ctx, garbageCollectionController)
@@ -304,8 +315,8 @@ var _ = Describe("GarbageCollection", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 	It("should not delete the instance or node if it already has a NodeClaim that matches it", func() {
-		// Launch time was 1m ago
-		instance.LaunchTime = aws.Time(time.Now().Add(-time.Minute))
+		// Launch time was 10m ago
+		instance.LaunchTime = aws.Time(time.Now().Add(-10 * time.Minute))
 		awsEnv.EC2API.Instances.Store(aws.ToString(instance.InstanceId), *instance)
 
 		nodeClaim := coretest.NodeClaim(karpv1.NodeClaim{
@@ -360,8 +371,8 @@ var _ = Describe("GarbageCollection", func() {
 					Placement: &ec2types.Placement{
 						AvailabilityZone: aws.String(fake.DefaultRegion),
 					},
-					// Launch time was 1m ago
-					LaunchTime:   aws.Time(time.Now().Add(-time.Minute)),
+					// Launch time was 10m ago
+					LaunchTime:   aws.Time(time.Now().Add(-10 * time.Minute)),
 					InstanceId:   aws.String(instanceID),
 					InstanceType: "m5.large",
 				},

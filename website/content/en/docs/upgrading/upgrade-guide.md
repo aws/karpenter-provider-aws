@@ -63,6 +63,26 @@ Here are few recommended CI/CD Pipeline Options:
 Each pipeline tool can be configured to handle the Karpenter upgrade workflow, but choose based on your existing infrastructure, team expertise, and specific requirements for automation and integration.
 
 
+### Upgrading Karpenter
+
+To upgrade Karpenter to a new version, update the Helm release with the desired version:
+
+```bash
+KARPENTER_NAMESPACE=kube-system
+export KARPENTER_VERSION="x.y.z"  # Replace with the desired version
+
+helm upgrade karpenter oci://public.ecr.aws/karpenter/karpenter \
+  --version "${KARPENTER_VERSION}" \
+  --namespace "${KARPENTER_NAMESPACE}" \
+  --reset-then-reuse-values
+```
+
+Use `--reset-then-reuse-values` (Helm `3.14`+). `--reuse-values` keeps the previous chart's defaults, including `controller.image.tag`, so the controller isn't upgraded.
+
+{{% alert title="Important" color="warning" %}}
+Before upgrading, review the [release-specific notes below](#released-upgrade-notes) for any breaking changes or required migration steps. Some versions require upgrading through intermediate versions or performing manual steps before the upgrade.
+{{% /alert %}}
+
 ### CRD Upgrades
 
 Karpenter ships with a few Custom Resource Definitions (CRDs). These CRDs are published:
@@ -85,6 +105,28 @@ If you get the error `invalid ownership metadata; label validation error:` while
 <!--
 WHEN CREATING A NEW SECTION OF THE UPGRADE GUIDANCE FOR NEWER VERSIONS, ENSURE THAT YOU COPY THE BETA API ALERT SECTION FROM THE LAST RELEASE TO PROPERLY WARN USERS OF THE RISK OF UPGRADING WITHOUT GOING TO 0.32.x FIRST
 -->
+
+### Upgrading to `1.16.0`+
+
+{{% alert title="Warning" color="warning" %}}
+Karpenter `1.1.0` drops the support for `v1beta1` APIs.
+**Do not** upgrade to `1.1.0`+ without following the [Migration Guide]({{<ref "../../v1.0/upgrading/v1-migration.md#before-upgrading-to-v110">}}).
+{{% /alert %}}
+
+* **Breaking:** Karpenter `1.16.0` supports Kubernetes `1.32+`. It drops `1.26` to `1.31`, which are past the end of [Amazon EKS extended support](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html). See [Compatibility]({{<ref "compatibility" >}}).
+* **Breaking:** With `NodeRepair=true` (and without `--legacy-node-repair`), EC2 System Status and Instance Status check failures are now handled by [Node Auto Repair]({{<ref "../concepts/disruption#node-auto-repair" >}}) through the new `EC2StatusReady` node condition instead of forceful interruption handling. For these failures, `karpenter_interruption_instance_status_unhealthy_total` and the `instance_status`/`system_status` reasons of `karpenter_nodeclaims_disrupted_total` are no longer emitted; replacements are counted with `reason="unhealthy"` instead. Karpenter also no longer logs `detected unhealthy instance owned by cluster` or publishes the `InstanceUnhealthy` event for them. Karpenter's ClusterRole gains `patch` on `nodes/status` when `settings.featureGates.nodeRepair` is enabled without `settings.legacyNodeRepair`; if you manage Karpenter's RBAC yourself, add that permission before upgrading. See [Interruption]({{<ref "../concepts/disruption#interruption" >}}).
+* **Breaking:** EC2NodeClass now rejects selector terms with an empty `tags` map, `name`, or `ssmParameter`, and Karpenter ignores such terms on existing EC2NodeClasses, so an EC2NodeClass whose terms are all empty goes `NotReady` until it's fixed. Remove empty selector values, including unset template variables, before upgrading, and upgrade your CRDs alongside the controller. See [CRD Upgrades](#crd-upgrades) above.
+* **Breaking:** EC2NodeClass now requires `iops` on block device mappings with `volumeType` `io1`, `io2` or `io2a`. The API server rejects new EC2NodeClasses, and edits to a mapping, without it. EC2 already required `iops` to launch `io1` and `io2` volumes. On Kubernetes `1.30`+, existing EC2NodeClasses keep working and edits to other fields pass with a warning; on earlier versions, add `iops` before you can update the EC2NodeClass. Add `iops` before upgrading, and upgrade your CRDs alongside the controller.
+* **Breaking:** [NodePool Disruption Budgets]({{<ref "../concepts/disruption#nodepool-disruption-budgets" >}}) without `reasons` now default to `reasons: ["Empty", "Drifted", "Underutilized"]`, so they no longer limit [Node Auto Repair]({{<ref "../concepts/disruption#node-auto-repair" >}}). This reverses the `1.15.0` note below: a `nodes: "0"` budget without `reasons`, and the default `nodes: 10%` budget, no longer pause or limit repair. To have a budget limit repair, add `Unhealthy` to its `reasons`. GitOps tools may show the defaulted `reasons` as a diff until you add them to your manifests. Upgrade your CRDs alongside the controller.
+* **Breaking:** `nvidia.com/gpu.present` is now a [well-known label]({{<ref "../concepts/scheduling#well-known-labels" >}}). Karpenter sets it to `true` on NVIDIA GPU instance types and doesn't set it on other instance types. A NodePool that sets `nvidia.com/gpu.present` in `spec.template.metadata.labels` is now limited to matching instance types: with `"true"` it only launches NVIDIA GPU instances, and with `"false"` it launches nothing. Before upgrading, remove `"false"`, and remove `"true"` from NodePools that should also launch non-NVIDIA instances. DaemonSets that select on the label, such as the NVIDIA device plugin and the GPU Operator's DRA driver, also start scheduling onto new NVIDIA GPU nodes that you didn't label by hand. Existing nodes aren't relabeled or drifted.
+* **Breaking:** The generic operator metrics deprecated in `1.1.0` are no longer emitted: `operator_status_condition_count`, `operator_status_condition_current_status_seconds`, `operator_status_condition_transitions_total`, `operator_status_condition_transition_seconds`, `operator_termination_current_time_seconds`, and `operator_termination_duration_seconds`. Use the resource-specific metrics instead, e.g. `operator_nodeclaim_status_condition_count`, `operator_nodepool_status_condition_count`, and `operator_ec2nodeclass_status_condition_count`. See [Metrics]({{<ref "../reference/metrics" >}}).
+* **Breaking:** `karpenter_scheduler_unschedulable_pods_count` no longer has a `controller` label, and it drops to 0 when no pods are pending. Update queries that filter on `controller`.
+* Karpenter's ClusterRole gains `get`, `list` and `watch` on `batch/jobs` and `get` on the `verticalpodautoscalers.autoscaling.k8s.io` CustomResourceDefinition, both used by VPA predictions, and `get`, `list` and `watch` on `resource.k8s.io/resourceclaimtemplates`, used when the `CapacityBuffer` feature gate and DRA are both enabled. If you manage Karpenter's RBAC yourself, add these permissions before upgrading.
+* Upgrade with `helm upgrade --reset-then-reuse-values` (Helm `3.14`+), not `--reuse-values`. `--reuse-values` renders the new chart with the values of the release you're upgrading from, including `controller.image.tag` and `controller.image.digest`, so the upgrade keeps running the old controller, and keys added in this version are unset.
+* EC2NodeClass `blockDeviceMappings` accept the EBS Adaptive Volume types `gp3a` and `io2a`, and volume sizes up to `64Ti`. See [`spec.blockDeviceMappings`]({{<ref "../concepts/nodeclasses#specblockdevicemappings" >}}). Upgrade your CRDs to use them.
+* This version adds the Helm values `controller.memoryLimit`, `settings.pricingEndpointRegion`, `settings.featureGates.predictionEnabled`, `settings.featureGates.nodePoolDriftBackoff`, `settings.featureGates.inPlaceDrift`, `settings.featureGates.podOverheadDoubleCounting` and `settings.awsFeatureGates.replaceRootVolume`, and the `AWS_SDK_DEBUG_LOG` [setting]({{<ref "../reference/settings" >}}). Their defaults keep the previous behavior.
+* This version adds the alpha `ReservedCapacityMigration` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) (Helm: `settings.awsFeatureGates.reservedCapacityMigration`), which moves running on-demand nodes into a capacity reservation their EC2NodeClass selects, without replacing them. Enabling it requires the `ec2:ModifyInstanceCapacityReservationAttributes` permission on the controller role; see the `AllowScopedInstanceCapacityReservationModification` and `AllowCapacityReservationTargetForModification` statements in the [CloudFormation reference]({{<ref "../reference/cloudformation" >}}). Without the permission, Karpenter changes no labels and emits a `CapacityReservationMigrationFailed` Warning on the EC2NodeClass. Enabling it changes how Karpenter treats running nodes, including that nodes demoted from `reserved` to `on-demand` are no longer replaced by drift; read [Behavior changes]({{<ref "../tasks/odcrs#behavior-changes" >}}) first. See [Migrating Running Nodes into Capacity Reservations]({{<ref "../tasks/odcrs#migrating-running-nodes-into-capacity-reservations" >}}).
+* To roll back to `1.15`, run `helm rollback` and keep the `1.16` CRDs installed. If you also apply the `1.15` CRDs, the API server drops fields added in `1.16` from every EC2NodeClass and NodePool you edit while they're installed, and those fields stay gone after you upgrade again. Objects you don't edit keep them. The `1.15` CRDs reject new `gp3a` and `io2a` volumes, but still accept edits to existing EC2NodeClasses that use them. A NodePool that sets `nvidia.com/gpu.present: "false"` launches nothing on `1.16`, but launches nodes again after you roll back, because `1.15` doesn't treat the label as well-known.
 
 ### Upgrading to `1.15.0`+
 

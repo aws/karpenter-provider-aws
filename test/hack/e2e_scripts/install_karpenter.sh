@@ -35,6 +35,8 @@ helm upgrade --install karpenter "${CHART}" \
   --set settings.featureGates.predictionEnabled=true \
   --set settings.awsFeatureGates.nodeClassCEL=true \
   --set settings.awsFeatureGates.rebootForRepair=true \
+  --set settings.featureGates.inPlaceDrift=true \
+  --set settings.awsFeatureGates.replaceRootVolume=true \
   $DRA_FLAGS \
   --set "controller.env[0].name=KUBE_CACHE_MUTATION_DETECTOR" \
   --set-string "controller.env[0].value=${CACHE_MUTATION_DETECTOR:-true}" \

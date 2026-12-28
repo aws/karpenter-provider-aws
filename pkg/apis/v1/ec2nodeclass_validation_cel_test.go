@@ -127,6 +127,24 @@ var _ = Describe("CEL/Validation", func() {
 			Expect(env.Client.Create(ctx, nc)).To(Succeed())
 		})
 	})
+	Context("AMIDriftAction", func() {
+		DescribeTable("should accept valid actions", func(action v1.AMIDriftAction) {
+			nc.Spec.AMIDriftAction = lo.ToPtr(action)
+			Expect(env.Client.Create(ctx, nc)).To(Succeed())
+		},
+			Entry("ReplaceNode", v1.AMIDriftActionReplaceNode),
+			Entry("ReplaceRootVolume", v1.AMIDriftActionReplaceRootVolume),
+		)
+		It("should leave the action unset when it isn't specified", func() {
+			Expect(env.Client.Create(ctx, nc)).To(Succeed())
+			Expect(nc.Spec.AMIDriftAction).To(BeNil())
+			Expect(nc.ReplacesRootVolumeOnAMIDrift()).To(BeFalse())
+		})
+		It("should fail with an unknown action", func() {
+			nc.Spec.AMIDriftAction = lo.ToPtr(v1.AMIDriftAction("Reboot"))
+			Expect(env.Client.Create(ctx, nc)).ToNot(Succeed())
+		})
+	})
 	Context("AMIFamily", func() {
 		amiFamilies := []string{v1.AMIFamilyAL2, v1.AMIFamilyAL2023, v1.AMIFamilyBottlerocket, v1.AMIFamilyWindows2019, v1.AMIFamilyWindows2022, v1.AMIFamilyWindows2025, v1.AMIFamilyCustom}
 		DescribeTable("should succeed with valid families", func() []interface{} {
