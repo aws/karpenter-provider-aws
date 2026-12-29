@@ -303,6 +303,28 @@ var _ = Describe("CloudProvider", func() {
 		Entry("missing ebs", &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda")}),
 		Entry("missing deviceName", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}}),
 	)
+	DescribeTable("should return an error when a ready NodeClass that hasn't been edited has an incomplete block device mapping",
+		func(bdm *v1.BlockDeviceMapping) {
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{
+				{DeviceName: lo.ToPtr("/dev/xvda"), EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}},
+				bdm,
+			}
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass, nodeClaim)
+			nodeClass.StatusConditions().SetTrue(opstatus.ConditionReady)
+			ExpectApplied(ctx, env.Client, nodeClass)
+			nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+			ready := nodeClass.StatusConditions().Get(opstatus.ConditionReady)
+			Expect(ready.IsTrue()).To(BeTrue())
+			Expect(ready.ObservedGeneration).To(Equal(nodeClass.Generation))
+
+			_, err := cloudProvider.Create(ctx, nodeClaim)
+			Expect(err).To(MatchError(ContainSubstring("blockDeviceMappings[1] must set both deviceName and ebs")))
+			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(0))
+			Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(Equal(0))
+		},
+		Entry("missing ebs", &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvdb")}),
+		Entry("missing deviceName", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}}),
+	)
 	It("should return an ICE error when there are no instance types to launch", func() {
 		// Specify no instance types and expect to receive a capacity error
 		nodeClaim.Spec.Requirements = []karpv1.NodeSelectorRequirementWithMinValues{

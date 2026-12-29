@@ -325,7 +325,10 @@ func (p *DefaultProvider) createLaunchTemplate(ctx context.Context, options *ami
 				"userdata-bytes", len(raw), "warn-threshold", userDataWarnBytes, "limit", userDataMaxBytes)
 		}
 	}
-	createLaunchTemplateInput := NewCreateLaunchTemplateInputBuilder(options, p.ClusterIPFamily, userData).WithLaunchModeProvider(p).Build(ctx)
+	createLaunchTemplateInput, err := NewCreateLaunchTemplateInputBuilder(options, p.ClusterIPFamily, userData).WithLaunchModeProvider(p).Build(ctx)
+	if err != nil {
+		return ec2types.LaunchTemplate{}, err
+	}
 	output, err := p.ec2api.CreateLaunchTemplate(ctx, createLaunchTemplateInput)
 	if err != nil {
 		return ec2types.LaunchTemplate{}, err
@@ -435,13 +438,16 @@ func connectionTrackingSpec(ct *v1.ConnectionTracking) *ec2types.ConnectionTrack
 	}
 }
 
-func blockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) []ec2types.LaunchTemplateBlockDeviceMappingRequest {
+func blockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) ([]ec2types.LaunchTemplateBlockDeviceMappingRequest, error) {
 	if len(blockDeviceMappings) == 0 {
 		// The EC2 API fails with empty slices and expects nil.
-		return nil
+		return nil, nil
 	}
 	var blockDeviceMappingsRequest []ec2types.LaunchTemplateBlockDeviceMappingRequest
-	for _, blockDeviceMapping := range blockDeviceMappings {
+	for i, blockDeviceMapping := range blockDeviceMappings {
+		if blockDeviceMapping == nil || lo.FromPtr(blockDeviceMapping.DeviceName) == "" || blockDeviceMapping.EBS == nil {
+			return nil, fmt.Errorf("blockDeviceMappings[%d] must set both deviceName and ebs", i)
+		}
 		blockDeviceMappingsRequest = append(blockDeviceMappingsRequest, ec2types.LaunchTemplateBlockDeviceMappingRequest{
 			DeviceName: blockDeviceMapping.DeviceName,
 			Ebs: &ec2types.LaunchTemplateEbsBlockDeviceRequest{
@@ -460,7 +466,7 @@ func blockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) []ec2type
 			},
 		})
 	}
-	return blockDeviceMappingsRequest
+	return blockDeviceMappingsRequest, nil
 }
 
 // volumeSize returns a GiB scaled value from a resource quantity or nil if the resource quantity passed in is nil

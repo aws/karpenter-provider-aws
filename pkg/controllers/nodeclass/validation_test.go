@@ -359,6 +359,57 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("invalid entry after a valid one", "spec.blockDeviceMappings[1].deviceName: must be set; spec.blockDeviceMappings[1].ebs: must be set",
 				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: ebs}, &v1.BlockDeviceMapping{}),
 		)
+		DescribeTable("should mark a ready NodeClass that hasn't been edited NotReady when an entry doesn't set ebs",
+			func(disableDryRun bool) {
+				controller = nodeclass.NewController(
+					awsEnv.Clock,
+					env.Client,
+					cloudProvider,
+					events.NewRecorder(&record.FakeRecorder{}),
+					fake.DefaultRegion,
+					awsEnv.SubnetProvider,
+					awsEnv.SecurityGroupProvider,
+					awsEnv.AMIProvider,
+					awsEnv.InstanceProfileProvider,
+					awsEnv.InstanceTypesProvider,
+					awsEnv.LaunchTemplateProvider,
+					awsEnv.CapacityReservationProvider,
+					awsEnv.PlacementGroupProvider,
+					awsEnv.RootVolumeProvider,
+					awsEnv.EC2API,
+					awsEnv.ValidationCache,
+					awsEnv.RecreationCache,
+					awsEnv.AMIResolver,
+					awsEnv.CELEnvironment,
+					disableDryRun,
+				)
+				nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{DeviceName: lo.ToPtr("/dev/xvdb")}}
+				ExpectApplied(ctx, env.Client, nodeClass)
+				for _, condition := range []string{
+					v1.ConditionTypeAMIsReady,
+					v1.ConditionTypeSubnetsReady,
+					v1.ConditionTypeSecurityGroupsReady,
+					v1.ConditionTypeInstanceProfileReady,
+					v1.ConditionTypeCapacityReservationsReady,
+					v1.ConditionTypePlacementGroupReady,
+					v1.ConditionTypeValidationSucceeded,
+				} {
+					nodeClass.StatusConditions().SetTrue(condition)
+				}
+				ExpectApplied(ctx, env.Client, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				ready := nodeClass.StatusConditions().Get(status.ConditionReady)
+				Expect(ready.IsTrue()).To(BeTrue())
+				Expect(ready.ObservedGeneration).To(Equal(nodeClass.Generation))
+
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).Reason).To(Equal(nodeclass.ConditionReasonInvalidBlockDeviceMappings))
+				Expect(nodeClass.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
+			},
+			Entry("with dry run enabled", false),
+			Entry("with dry run disabled", true),
+		)
 		DescribeTable("should accept entries that set deviceName and ebs",
 			func(family string, bdms ...*v1.BlockDeviceMapping) {
 				nodeClass.Spec.AMIFamily = lo.ToPtr(family)

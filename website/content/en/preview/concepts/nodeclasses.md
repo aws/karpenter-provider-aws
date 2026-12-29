@@ -353,7 +353,7 @@ Any other field set on those families is rejected rather than silently dropped: 
 
 * `podsPerCore` is not applied by the `Bottlerocket` family.
 * `clusterDNS` accepts only one entry on these non-AL2023 families, not a list.
-* `clusterDNS` may only contain characters used in IP addresses, hostnames, or comma-separated lists of them on the `AL2` and `Windows` families.
+* `clusterDNS` should be a single IP address on the `AL2` and `Windows` families. Values with characters that aren't used in IP addresses, hostnames, or comma-separated lists of them are rejected.
 
 The `Custom` AMI family is exempt from these checks. It ships without default userData, so Karpenter cannot know which fields your bootstrapping honors and applies none of them on your behalf. Set them in [`spec.userData`]({{< ref "#specuserdata" >}}) as well.
 
@@ -2161,7 +2161,7 @@ The following `ValidationSucceeded=False` reasons are specific to [`spec.kubelet
 | InvalidKubeletConfiguration         | `spec.kubelet` has an unknown field, a value of the wrong type, or a value that fails Karpenter's semantic checks.                                                |
 | NodeClassCELDisabled                | `spec.kubelet` or `spec.blockDeviceMappings` contains a [CEL expression]({{< ref "#dynamic-kubelet-configuration-via-expressions" >}}), but the `NodeClassCEL` feature gate is disabled. |
 | KubeletExpressionInvalid            | A kubelet expression fails to compile or type-check.                                                                                                              |
-| UnsupportedKubeletConfiguration     | `spec.kubelet` sets a field the NodeClass's AMI family doesn't apply. See [AMI Family Support]({{< ref "#ami-family-support" >}}).                               |
+| UnsupportedKubeletConfiguration     | `spec.kubelet` sets a field the NodeClass's AMI family doesn't apply, or a value it doesn't accept. See [AMI Family Support]({{< ref "#ami-family-support" >}}). |
 | KubeletExpressionEvaluationFailed   | A kubelet expression fails to evaluate, or produces an unusable value, for at least one known instance type.                                                     |
 | InvalidBlockDeviceMappings          | An entry in `spec.blockDeviceMappings` doesn't set both `deviceName` and `ebs`.                                                                                   |
 | BlockDeviceMappingExpressionInvalid | A `volumeSize` expression in `spec.blockDeviceMappings` fails to compile or type-check. |
