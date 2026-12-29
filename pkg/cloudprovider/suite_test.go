@@ -342,22 +342,34 @@ var _ = Describe("CloudProvider", func() {
 		Expect(ok).To(BeTrue())
 		Expect(v).To(Equal(v1.EC2NodeClassHashVersion))
 	})
-	It("should warn each NodePool when a shared NodeClass excludes instance types due to CEL", func() {
+	DescribeTable("should warn only NodePools matching CEL exclusions on a shared NodeClass", func(unaffectedFirst bool) {
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
 			FeatureGates: test.FeatureGates{NodeClassCEL: lo.ToPtr(true)},
 		}))
 		nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(map[string]interface{}{
-			"maxPods": "vcpus == 192 ? -1 : 20",
+			"maxPods": "vcpus >= 128 ? -1 : 20",
+		})
+		unaffected := nodePool.DeepCopy()
+		unaffected.Name += "-unaffected"
+		unaffected.Spec.Template.Spec.Requirements = append(unaffected.Spec.Template.Spec.Requirements, karpv1.NodeSelectorRequirementWithMinValues{
+			Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"m5.large"},
 		})
 		secondNodePool := nodePool.DeepCopy()
 		secondNodePool.Name += "-shared"
-		ExpectApplied(ctx, env.Client, nodeClass, nodePool, secondNodePool)
+		secondNodePool.Spec.Template.Spec.Requirements = append(secondNodePool.Spec.Template.Spec.Requirements, karpv1.NodeSelectorRequirementWithMinValues{
+			Key: v1.LabelInstanceFamily, Operator: corev1.NodeSelectorOpIn, Values: []string{"p5"},
+		})
+		ExpectApplied(ctx, env.Client, nodeClass, nodePool, secondNodePool, unaffected)
 
 		eventRecorder := coretest.NewEventRecorder()
 		provider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, eventRecorder, env.Client, awsEnv.AMIProvider,
 			awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore,
 			testCABundle)
-		for _, pool := range []*karpv1.NodePool{nodePool, secondNodePool} {
+		pools := []*karpv1.NodePool{nodePool, unaffected, secondNodePool}
+		if unaffectedFirst {
+			pools[0], pools[1] = pools[1], pools[0]
+		}
+		for _, pool := range pools {
 			instanceTypes, err := provider.GetInstanceTypes(ctx, pool)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(instanceTypes).NotTo(BeEmpty())
@@ -367,14 +379,17 @@ var _ = Describe("CloudProvider", func() {
 		}
 		warnings := eventRecorder.Events()
 		Expect(warnings).To(HaveLen(2))
+		Expect(warnings[0].Message).To(ContainSubstring("m6idn.32xlarge, p5.48xlarge"))
+		Expect(warnings[1].Message).NotTo(ContainSubstring("m6idn.32xlarge"))
 		for i, pool := range []*karpv1.NodePool{nodePool, secondNodePool} {
 			Expect(warnings[i].InvolvedObject).To(Equal(pool))
 			Expect(warnings[i].Type).To(Equal(corev1.EventTypeWarning))
 			Expect(warnings[i].Reason).To(Equal("InstanceTypeCELResolutionFailed"))
 			Expect(warnings[i].Message).To(ContainSubstring("resolving maxPods"))
+			Expect(warnings[i].Message).To(ContainSubstring("p5.48xlarge"))
 			Expect(warnings[i].DedupeValues).To(Equal([]string{string(pool.UID)}))
 		}
-	})
+	}, Entry("unaffected pool populates the cache", true), Entry("affected pool populates the cache", false))
 	Context("Likely Incorrect Requirements", func() {
 		var eventRecorder *coretest.EventRecorder
 		var provider *cloudprovider.CloudProvider
@@ -636,9 +651,9 @@ var _ = Describe("CloudProvider", func() {
 		Expect(nodeClaims).To(HaveLen(1))
 		Expect(nodeClaims[0].Status.ProviderID).To(Equal(providerID))
 
-		nodeClaim, err := cloudProvider.Get(ctx, providerID)
+		existingClaim, err := cloudProvider.Get(ctx, providerID)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(nodeClaim.Status.ProviderID).To(Equal(providerID))
+		Expect(existingClaim.Status.ProviderID).To(Equal(providerID))
 	})
 	Context("Reboot", func() {
 		It("should reboot the instance via ec2:RebootInstances", func() {

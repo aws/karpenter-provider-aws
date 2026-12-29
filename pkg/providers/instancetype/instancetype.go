@@ -84,7 +84,7 @@ type NodeClass interface {
 type Provider interface {
 	Get(context.Context, NodeClass, ec2types.InstanceType) (*cloudprovider.InstanceType, error)
 	List(context.Context, NodeClass) ([]*cloudprovider.InstanceType, error)
-	ListWithCELWarning(context.Context, NodeClass) ([]*cloudprovider.InstanceType, string, error)
+	ListWithCELExclusions(context.Context, NodeClass) ([]*cloudprovider.InstanceType, CELExclusions, error)
 	FilterForNodeClass(context.Context, []*cloudprovider.InstanceType, NodeClass) []*cloudprovider.InstanceType
 	// ValidateNodeClassExpressions requires at least one known instance type to resolve all CEL expressions.
 	ValidateNodeClassExpressions(context.Context, NodeClass) error
@@ -163,32 +163,67 @@ func NewDefaultProvider(
 
 type instanceTypeList struct {
 	types      []*cloudprovider.InstanceType
-	celWarning string
+	exclusions CELExclusions
+}
+
+type celExclusion struct {
+	name         string
+	requirements scheduling.Requirements
+	cause        error
+}
+
+func (e *celExclusion) Error() string { return e.cause.Error() }
+func (e *celExclusion) Unwrap() error { return e.cause }
+
+// CELExclusions belongs to the cached NodeClass result and is shared by all its NodePools.
+type CELExclusions []*celExclusion
+
+// WarningFor only reports excluded types that the NodePool could otherwise select.
+func (exclusions CELExclusions) WarningFor(pool *karpv1.NodePool) string {
+	if len(exclusions) == 0 {
+		return ""
+	}
+	requirements := scheduling.NewNodeSelectorRequirementsWithMinValues(pool.Spec.Template.Spec.Requirements...)
+	requirements.Add(scheduling.NewLabelRequirements(pool.Spec.Template.Labels).Values()...)
+	var names []string
+	var example error
+	for _, excluded := range exclusions {
+		if excluded.requirements.Intersects(requirements) != nil {
+			continue
+		}
+		if example == nil {
+			example = excluded.cause
+		}
+		names = append(names, excluded.name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Excluded %d instance type(s) after NodeClass CEL resolution failures (%s): %v", len(names), pretty.Slice(names, 5), example)
 }
 
 func (p *DefaultProvider) List(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, error) {
-	instanceTypes, _, err := p.ListWithCELWarning(ctx, nodeClass)
+	instanceTypes, _, err := p.ListWithCELExclusions(ctx, nodeClass)
 	return instanceTypes, err
 }
 
-// ListWithCELWarning returns a warning message if CEL evaluation excluded instance types, even if none remain.
-// The warning travels with the cached list so every NodePool sharing the result can report it.
+// ListWithCELExclusions returns per-type failures even when no usable types remain.
 //
 //nolint:gocyclo
-func (p *DefaultProvider) ListWithCELWarning(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, string, error) {
+func (p *DefaultProvider) ListWithCELExclusions(ctx context.Context, nodeClass NodeClass) ([]*cloudprovider.InstanceType, CELExclusions, error) {
 	p.muInstanceTypesInfo.RLock()
 	p.muInstanceTypesOfferings.RLock()
 	defer p.muInstanceTypesInfo.RUnlock()
 	defer p.muInstanceTypesOfferings.RUnlock()
 
 	if len(p.instanceTypesInfo) == 0 {
-		return nil, "", fmt.Errorf("no instance types found")
+		return nil, nil, fmt.Errorf("no instance types found")
 	}
 	if len(p.instanceTypesOfferings) == 0 {
-		return nil, "", fmt.Errorf("no instance types offerings found")
+		return nil, nil, fmt.Errorf("no instance types offerings found")
 	}
 	if len(nodeClass.ZoneInfo()) == 0 {
-		return nil, "", fmt.Errorf("no subnets found")
+		return nil, nil, fmt.Errorf("no subnets found")
 	}
 
 	key := p.cacheKey(nodeClass)
@@ -212,7 +247,7 @@ func (p *DefaultProvider) ListWithCELWarning(ctx context.Context, nodeClass Node
 		})
 		result = item.(instanceTypeList)
 		if err != nil {
-			return nil, result.celWarning, err
+			return nil, result.exclusions, err
 		}
 	}
 	// Offerings aren't cached along with the rest of the instance type info because reserved offerings need to have up to
@@ -225,7 +260,7 @@ func (p *DefaultProvider) ListWithCELWarning(ctx context.Context, nodeClass Node
 		p.instanceTypesInfo,
 		nodeClass,
 		p.allZones,
-	), result.celWarning, nil
+	), result.exclusions, nil
 }
 
 // buildInstanceTypes resolves every known instance type for the NodeClass. Callers must hold the instance type info
@@ -238,14 +273,16 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 	// Per-instance-type CEL failures exclude that type. Other resolver errors remain fatal.
 	instanceTypes := make([]*cloudprovider.InstanceType, 0, len(p.instanceTypesInfo))
 	var resolutionErr error
-	var excluded int
+	var exclusions CELExclusions
 	for name := range p.instanceTypesInfo {
 		it, err := p.get(ctx, nodeClass, name, parsedKubelet)
 		if errors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
 			if resolutionErr == nil {
 				resolutionErr = err
 			}
-			excluded++
+			if excluded, ok := errors.AsType[*celExclusion](err); ok {
+				exclusions = append(exclusions, excluded)
+			}
 			continue
 		}
 		if err != nil {
@@ -257,10 +294,9 @@ func (p *DefaultProvider) buildInstanceTypes(ctx context.Context, nodeClass Node
 		}
 		instanceTypes = append(instanceTypes, it)
 	}
-	result := instanceTypeList{types: instanceTypes}
-	if excluded > 0 {
-		result.celWarning = fmt.Sprintf("Excluded %d instance type(s) after NodeClass CEL resolution failures: %v", excluded, resolutionErr)
-	}
+	// Sort once before sharing the cached slice so event text and examples are stable.
+	slices.SortFunc(exclusions, func(a, b *celExclusion) int { return cmp.Compare(a.name, b.name) })
+	result := instanceTypeList{types: instanceTypes, exclusions: exclusions}
 	if len(instanceTypes) == 0 && resolutionErr != nil {
 		return result, resolutionErr
 	}

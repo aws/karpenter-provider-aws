@@ -539,7 +539,7 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 
 				validate := func() string {
 					GinkgoHelper()
-					ExpectObjectReconcileFailed(ctx, env.Client, controller, nodeClass)
+					Expect(ExpectObjectReconcileFailed(ctx, env.Client, controller, nodeClass)).To(HaveOccurred())
 					nodeClass = ExpectExists(ctx, env.Client, nodeClass)
 					condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
 					Expect(condition.IsFalse()).To(BeTrue())

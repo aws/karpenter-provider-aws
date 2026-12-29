@@ -16,6 +16,7 @@ package instancetype
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -63,10 +64,8 @@ type Resolver interface {
 	CacheKey(NodeClass) string
 	// Resolve generates an InstanceType based on raw InstanceTypeInfo and NodeClass setting data.
 	//
-	// An error means resolution failed and is fatal to the whole listing - e.g. a kubelet CEL expression that
-	// can't be evaluated - since it usually means the NodeClass is misconfigured rather than that one instance
-	// type is unusable. To decline to offer an instance type without failing the listing, return a nil
-	// InstanceType and a nil error; List skips it and Get reports a failed lookup.
+	// Per-type CEL failures exclude that instance type. Other errors fail the listing.
+	// Returning nil, nil declines an instance type without a warning.
 	Resolve(ctx context.Context, info ec2types.InstanceTypeInfo, zones []string, nodeClass NodeClass, parsedKubelet *v1.ParsedKubeletConfig) (*cloudprovider.InstanceType, error)
 }
 
@@ -112,7 +111,20 @@ func (d *DefaultResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 			fmt.Errorf("resolving instance type, kubelet configuration was not parsed"),
 			"instance-type", info.InstanceType)
 	}
+	reservations := lo.Filter(nodeClass.CapacityReservations(), func(cr v1.CapacityReservation, _ int) bool {
+		return cr.InstanceType == string(info.InstanceType)
+	})
 	resolved, err := resolveNodeClassExpressions(ctx, d.celEnv, info, nodeClass, parsed)
+	if errors.Is(err, kubeletcel.ErrInstanceTypeResolution) {
+		// Requirements do not depend on CEL. Keep them for matching warnings without
+		// constructing an instance type with invalid capacity or overhead.
+		family := amifamily.GetAMIFamily(nodeClass.AMIFamily(), &amifamily.Options{})
+		return nil, &celExclusion{
+			name:         string(info.InstanceType),
+			requirements: computeRequirements(info, d.region, zones, nodeClass.ZoneInfo(), family, reservations),
+			cause:        err,
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -132,9 +144,7 @@ func (d *DefaultResolver) Resolve(ctx context.Context, info ec2types.InstanceTyp
 		parsed.EvictionHard,
 		parsed.EvictionSoft,
 		nodeClass.AMIFamily(),
-		lo.Filter(nodeClass.CapacityReservations(), func(cr v1.CapacityReservation, _ int) bool {
-			return cr.InstanceType == string(info.InstanceType)
-		}),
+		reservations,
 	), nil
 }
 
