@@ -155,6 +155,9 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClass *v1.EC2NodeClass) 
 	var errs error
 	for _, reconciler := range c.reconcilers {
 		if _, ok := reconciler.(*CapacityReservation); ok && !karpoptions.FromContext(ctx).FeatureGates.ReservedCapacity {
+			// The reconciler that publishes the capacity reservation gauges won't run, so clear
+			// any series it published while the feature gate was enabled.
+			deleteCapacityReservationMetrics(nodeClass.Name)
 			continue
 		}
 		res, err := reconciler.Reconcile(ctx, nodeClass)
@@ -220,6 +223,10 @@ func (c *Controller) cleanupManagedInstanceProfiles(ctx context.Context, nodeCla
 
 //nolint:staticcheck
 func (c *Controller) finalize(ctx context.Context, nodeClass *v1.EC2NodeClass) (reconcile.Result, error) {
+	// The EC2NodeClass is going away, so its capacity reservation series must not outlive it.
+	// This runs unconditionally (even if finalization is blocked on NodeClaim termination or
+	// fails below) since the gauges only describe reservations selected by a live EC2NodeClass.
+	deleteCapacityReservationMetrics(nodeClass.Name)
 	stored := nodeClass.DeepCopy()
 	if !controllerutil.ContainsFinalizer(nodeClass, v1.TerminationFinalizer) {
 		return reconcile.Result{}, nil
