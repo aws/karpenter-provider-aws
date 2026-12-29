@@ -285,6 +285,24 @@ var _ = Describe("CloudProvider", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(corecloudprovider.IsNodeClassNotReadyError(err)).To(BeTrue())
 	})
+	DescribeTable("should not launch when a ready NodeClass is edited to have a block device mapping",
+		func(bdm *v1.BlockDeviceMapping) {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClass, nodeClaim)
+			nodeClass.StatusConditions().SetTrue(opstatus.ConditionReady)
+			ExpectApplied(ctx, env.Client, nodeClass)
+			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{bdm}
+			ExpectApplied(ctx, env.Client, nodeClass)
+			nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+			Expect(nodeClass.StatusConditions().Get(opstatus.ConditionReady).IsTrue()).To(BeTrue())
+
+			_, err := cloudProvider.Create(ctx, nodeClaim)
+			Expect(corecloudprovider.IsNodeClassNotReadyError(err)).To(BeTrue())
+			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(0))
+			Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(Equal(0))
+		},
+		Entry("without ebs", &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda")}),
+		Entry("without deviceName", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}}),
+	)
 	It("should return an ICE error when there are no instance types to launch", func() {
 		// Specify no instance types and expect to receive a capacity error
 		nodeClaim.Spec.Requirements = []karpv1.NodeSelectorRequirementWithMinValues{

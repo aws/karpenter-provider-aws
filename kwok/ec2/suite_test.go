@@ -173,22 +173,6 @@ var _ = Describe("CreateFleet", func() {
 			expectLaunched(out, "lt-arm64", "c6g.large", "subnet-a")
 		}
 	})
-	It("should launch from a launch template with a block device mapping that doesn't set ebs", func() {
-		_, err := client.CreateLaunchTemplate(ctx, &ec2.CreateLaunchTemplateInput{
-			LaunchTemplateName: lo.ToPtr("lt-no-ebs"),
-			LaunchTemplateData: &ec2types.RequestLaunchTemplateData{
-				BlockDeviceMappings: []ec2types.LaunchTemplateBlockDeviceMappingRequest{{DeviceName: lo.ToPtr("/dev/xvda")}},
-				IamInstanceProfile:  &ec2types.LaunchTemplateIamInstanceProfileSpecificationRequest{Name: lo.ToPtr("profile")},
-				MetadataOptions:     &ec2types.LaunchTemplateInstanceMetadataOptionsRequest{},
-				Monitoring:          &ec2types.LaunchTemplatesMonitoringRequest{},
-				NetworkInterfaces:   []ec2types.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest{{Groups: []string{"sg-123"}}},
-			},
-		})
-		Expect(err).ToNot(HaveOccurred())
-		out, err := client.CreateFleet(ctx, createFleetInput(ltConfig("lt-no-ebs", override("c6a.large", "subnet-a"))))
-		Expect(err).ToNot(HaveOccurred())
-		expectLaunched(out, "lt-no-ebs", "c6a.large", "subnet-a")
-	})
 	It("should fail if any launch template config references an unknown launch template", func() {
 		_, err := client.CreateFleet(ctx, createFleetInput(
 			ltConfig("lt-arm64", override("c6g.large", "subnet-a")),
