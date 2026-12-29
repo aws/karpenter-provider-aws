@@ -112,7 +112,7 @@ jobs:
             fi
             suites="$(jq -c --argjson s "$suite" --arg region "$REGION" '. + [{region: $region} + $s]' <<< "$suites")"
           done < <(yq -o=json -I=0 '.[]' <<< "$SUITES")
-          # Release branches pin their upgrade starting point; main passes its own output through, which means no pin
+          # A branch can pin its upgrade starting point; without one, e2e-upgrade.yaml upgrades from the latest patch of git_ref's release line
           upgrade_from="$(yq '.jobs.e2e-upgrade.with.from_git_ref // "" | select(test("^\\$\\{\\{") | not) // ""' .github/workflows/e2e-matrix.yaml)"
           if [[ ! "$upgrade_from" =~ ^([0-9a-f]{40}|v[0-9]+\.[0-9]+\.[0-9]+)?$ ]]; then
             echo "::error::from_git_ref '$upgrade_from' is not a full commit SHA or vX.Y.Z tag"
@@ -150,7 +150,7 @@ jobs:
   e2e-upgrade:
     needs: [config]
     permissions:
-      contents: read # e2e-upgrade.yaml resolve from_git_ref (gh release view)
+      contents: read # e2e-upgrade.yaml resolve from_git_ref (gh release list, gh api compare)
       id-token: write # aws-actions/configure-aws-credentials@v4.0.1
       statuses: write # ./.github/actions/commit-status/start
     uses: ./.github/workflows/e2e-upgrade.yaml
