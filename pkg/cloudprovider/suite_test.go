@@ -285,7 +285,7 @@ var _ = Describe("CloudProvider", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(corecloudprovider.IsNodeClassNotReadyError(err)).To(BeTrue())
 	})
-	DescribeTable("should not launch when a ready NodeClass is edited to have a block device mapping",
+	DescribeTable("should not launch from a ready NodeClass after an edit leaves a block device mapping incomplete",
 		func(bdm *v1.BlockDeviceMapping) {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClass, nodeClaim)
 			nodeClass.StatusConditions().SetTrue(opstatus.ConditionReady)
@@ -300,8 +300,8 @@ var _ = Describe("CloudProvider", func() {
 			Expect(awsEnv.EC2API.CreateLaunchTemplateBehavior.CalledWithInput.Len()).To(Equal(0))
 			Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(Equal(0))
 		},
-		Entry("without ebs", &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda")}),
-		Entry("without deviceName", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}}),
+		Entry("missing ebs", &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda")}),
+		Entry("missing deviceName", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}}),
 	)
 	It("should return an ICE error when there are no instance types to launch", func() {
 		// Specify no instance types and expect to receive a capacity error
