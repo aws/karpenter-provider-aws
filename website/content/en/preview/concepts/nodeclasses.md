@@ -281,8 +281,7 @@ configuration; see [AMI Family Support]({{< ref "#ami-family-support" >}}) below
 Field names and values are validated by Karpenter, so an invalid
 configuration is accepted on apply and reported on the EC2NodeClass afterwards. In addition to
 checking field names and types, Karpenter validates the keys and values of `evictionHard`,
-`evictionSoft`, `evictionSoftGracePeriod`, and `evictionMinimumReclaim`, rejects `clusterDNS`
-entries with characters that aren't valid in an IP address or hostname, and rejects
+`evictionSoft`, `evictionSoftGracePeriod`, and `evictionMinimumReclaim`, and rejects
 `registerWithTaints`, which Karpenter sets itself from the NodeClaim's taints:
 
 ```sh
@@ -350,10 +349,11 @@ Only the `AL2023` AMI family bootstraps nodes with a full kubelet configuration 
 
 `clusterDNS`, `maxPods`, `podsPerCore`, `systemReserved`, `kubeReserved`, `evictionHard`, `evictionSoft`, `evictionSoftGracePeriod`, `evictionMaxPodGracePeriod`, `imageGCHighThresholdPercent`, `imageGCLowThresholdPercent`, `cpuCFSQuota`
 
-Any other field set on those families is rejected rather than silently dropped: the `ValidationSucceeded` status condition is set to `False` with reason `UnsupportedKubeletConfiguration`, and no nodes launch from the NodeClass until the unsupported fields are removed. Two field-level restrictions are enforced the same way, for the same reason:
+Any other field set on those families is rejected rather than silently dropped: the `ValidationSucceeded` status condition is set to `False` with reason `UnsupportedKubeletConfiguration`, and no nodes launch from the NodeClass until the unsupported fields are removed. Three field-level restrictions are enforced the same way:
 
 * `podsPerCore` is not applied by the `Bottlerocket` family.
 * `clusterDNS` accepts only one entry on these non-AL2023 families, not a list.
+* `clusterDNS` may only contain characters used in IP addresses, hostnames, or comma-separated lists of them on the `AL2` and `Windows` families.
 
 The `Custom` AMI family is exempt from these checks. It ships without default userData, so Karpenter cannot know which fields your bootstrapping honors and applies none of them on your behalf. Set them in [`spec.userData`]({{< ref "#specuserdata" >}}) as well.
 

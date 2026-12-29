@@ -334,9 +334,6 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("evictionHard percentage that isn't a number", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
 				EvictionHard: map[string]string{"memory.available": "NaN%"},
 			})),
-			Entry("clusterDNS that contains a quote", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
-				ClusterDNS: []string{"10.0.0.10'"},
-			})),
 		)
 	})
 	Context("Block Device Mapping Validation", func() {
@@ -409,6 +406,38 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("multiple clusterDNS entries on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10", "10.0.0.11"}})),
 			Entry("multiple clusterDNS entries on Bottlerocket", v1.AMIFamilyBottlerocket, []v1.AMISelectorTerm{{Alias: "bottlerocket@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10", "10.0.0.11"}})),
 			Entry("multiple clusterDNS entries on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10", "10.0.0.11"}})),
+			Entry("clusterDNS with a single quote on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10' text"}})),
+			Entry("clusterDNS with a double quote on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{`10.0.0.10"`}})),
+			Entry("clusterDNS with a typographic quote on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10\u2019"}})),
+			Entry("clusterDNS with a dollar sign on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"$10.0.0.10"}})),
+			Entry("clusterDNS with a backtick on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10`"}})),
+			Entry("clusterDNS with a semicolon on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10;"}})),
+			Entry("clusterDNS with angle brackets on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"<10.0.0.10>"}})),
+			Entry("clusterDNS with a slash on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.0/16"}})),
+			Entry("clusterDNS with a newline on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10\n"}})),
+			Entry("clusterDNS with a non-ASCII letter on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"d\u00e9"}})),
+			Entry("clusterDNS with a single quote on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10' text"}})),
+			Entry("clusterDNS with angle brackets on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"<10.0.0.10>"}})),
+		)
+		DescribeTable("should accept clusterDNS with",
+			func(family string, terms []v1.AMISelectorTerm, clusterDNS ...string) {
+				nodeClass.Spec.AMIFamily = lo.ToPtr(family)
+				nodeClass.Spec.AMISelectorTerms = terms
+				nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: clusterDNS})
+				ExpectApplied(ctx, env.Client, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+			},
+			Entry("an empty entry on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, ""),
+			Entry("an IPv4 address on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "10.0.0.10"),
+			Entry("an IPv6 address on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "fd4b:121b:812b::a"),
+			Entry("a zoned IPv6 address on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "fe80::a%eth0"),
+			Entry("comma-separated addresses on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "fd4b:121b:812b::a, fd4b:121b:812b::b"),
+			Entry("a hostname on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "kube-dns.kube_system.svc"),
+			Entry("an IPv4 address on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, "10.0.0.10"),
+			Entry("an address range after an address on AL2023", v1.AMIFamilyAL2023, []v1.AMISelectorTerm{{Alias: "al2023@latest"}}, "10.0.0.10", "10.0.0.11/32"),
+			Entry("an address range on Custom", v1.AMIFamilyCustom, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "10.0.0.11/32"),
 		)
 		It("should accept multiple clusterDNS entries on AL2023, which renders the whole list", func() {
 			nodeClass.Spec.AMIFamily = lo.ToPtr(v1.AMIFamilyAL2023)

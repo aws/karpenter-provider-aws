@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -812,6 +813,10 @@ func validateBlockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) e
 	return errors.New(strings.Join(messages, "; "))
 }
 
+// clusterDNSRegex matches the characters used by IP addresses, hostnames, and comma-separated lists of them. It's
+// deliberately not an IP address check, since the AL2 bootstrap script splits the value on commas.
+var clusterDNSRegex = regexp.MustCompile(`^[A-Za-z0-9.:,%_ -]*$`)
+
 // validateKubeletFieldsSupported rejects kubelet config the NodeClass' AMI family won't fully apply.
 // Only families that render the raw config through (AL2023) honor every valid kubelet field; the rest
 // apply just the subset Karpenter maps to bootstrap, so any other field -- plus podsPerCore on families
@@ -848,6 +853,10 @@ func validateKubeletFieldsSupported(nodeClass *v1.EC2NodeClass, parsed *v1.Parse
 	if parsed != nil && len(parsed.ClusterDNS) > 1 {
 		messages = append(messages, fmt.Sprintf("spec.kubelet.clusterDNS: the %s AMI family doesn't accept multiple entries, only one, but %d were set",
 			nodeClass.AMIFamily(), len(parsed.ClusterDNS)))
+	}
+	// AL2 and Windows render clusterDNS into the bootstrap script, while Bottlerocket writes it as structured settings.
+	if parsed != nil && nodeClass.AMIFamily() != v1.AMIFamilyBottlerocket && !lo.EveryBy(parsed.ClusterDNS, clusterDNSRegex.MatchString) {
+		messages = append(messages, "spec.kubelet.clusterDNS: contains characters that aren't valid in an IP address or hostname")
 	}
 	if len(messages) == 0 {
 		return nil

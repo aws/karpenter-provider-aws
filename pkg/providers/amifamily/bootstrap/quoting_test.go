@@ -17,7 +17,6 @@ package bootstrap
 import (
 	"context"
 	"encoding/base64"
-	"io"
 	"os/exec"
 	"strings"
 
@@ -57,14 +56,19 @@ exec > >(tee /var/log/user-data.log|logger -t user-data -s 2>/dev/console) 2>&1
 				//nolint:gosec
 				out, err := exec.Command("bash", "-c", `bootstrap() { printf '%s\0' "$@"; }; bootstrap `+arguments).Output()
 				Expect(err).ToNot(HaveOccurred())
-				Expect(strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")).To(Equal([]string{
+				expected := []string{
 					options.ClusterName,
 					"--apiserver-endpoint", options.ClusterEndpoint,
 					"--b64-cluster-ca", *options.CABundle,
-					"--ip-family", "ipv6", // the clusterDNS value isn't a valid IPv4 address
+				}
+				if (EKS{Options: options}).isIPv6() {
+					expected = append(expected, "--ip-family", "ipv6")
+				}
+				expected = append(expected,
 					"--dns-cluster-ip", options.KubeletConfig.ClusterDNS[0],
 					"--kubelet-extra-args", strings.Join(options.kubeletExtraArgs(), " "),
-				}))
+				)
+				Expect(strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")).To(Equal(expected))
 			},
 			Entry("single quote", "it's"),
 			Entry("only quotes", "'''"),
@@ -93,44 +97,4 @@ exec > >(tee /var/log/user-data.log|logger -t user-data -s 2>/dev/console) 2>&1
 		Entry("typographic quotes", "\u2018a\u2019b\u201ac\u201b", "\u2018\u2018a\u2019\u2019b\u201a\u201ac\u201b\u201b"),
 		Entry("characters that aren't special in single quotes", "$x `n", "$x `n"),
 	)
-
-	Describe("Validated clusterDNS", func() {
-		validate := func(value string) []error {
-			return v1.ValidateKubeletConfig(v1.KubeletConfiguration{"clusterDNS": v1.JSONValue([]string{value})})
-		}
-
-		It("should render every accepted character unchanged within a single script", func() {
-			var accepted strings.Builder
-			for r := rune(0); r <= 0xffff; r++ {
-				if len(validate(string(r))) == 0 {
-					accepted.WriteRune(r)
-				}
-			}
-			value := accepted.String()
-			Expect(value).To(Equal(" %,-.0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"))
-			options := Options{KubeletConfig: &v1.ParsedKubeletConfig{ClusterDNS: []string{value}}}
-
-			encoded, err := EKS{Options: options}.Script(context.Background())
-			Expect(err).ToNot(HaveOccurred())
-			userData, err := base64.StdEncoding.DecodeString(encoded)
-			Expect(err).ToNot(HaveOccurred())
-			reader, err := getMultiPartReader(string(userData))
-			Expect(err).ToNot(HaveOccurred())
-			part, err := reader.NextPart()
-			Expect(err).ToNot(HaveOccurred())
-			script, err := io.ReadAll(part)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(string(script)).To(Equal(EKS{Options: options}.eksBootstrapScript()))
-			Expect(string(script)).To(ContainSubstring("--dns-cluster-ip '" + value + "'"))
-			_, err = reader.NextPart()
-			Expect(err).To(MatchError(io.EOF))
-
-			encoded, err = Windows{Options: options}.Script(context.Background())
-			Expect(err).ToNot(HaveOccurred())
-			userData, err = base64.StdEncoding.DecodeString(encoded)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(string(userData)).To(HaveSuffix("-DNSClusterIP '" + value + "'\n</powershell>"))
-			Expect(strings.Count(string(userData), "<")).To(Equal(2))
-		})
-	})
 })
