@@ -813,10 +813,6 @@ func validateBlockDeviceMappings(blockDeviceMappings []*v1.BlockDeviceMapping) e
 	return errors.New(strings.Join(messages, "; "))
 }
 
-// clusterDNSRegex matches the characters used by IP addresses, hostnames, and comma-separated lists of them. It's
-// deliberately not an IP address check, since the AL2 bootstrap script splits the value on commas.
-var clusterDNSRegex = regexp.MustCompile(`^[A-Za-z0-9.:,%_ -]*$`)
-
 // validateKubeletFieldsSupported rejects kubelet config the NodeClass' AMI family won't fully apply.
 // Only families that render the raw config through (AL2023) honor every valid kubelet field; the rest
 // apply just the subset Karpenter maps to bootstrap, so any other field -- plus podsPerCore on families
@@ -844,24 +840,37 @@ func validateKubeletFieldsSupported(nodeClass *v1.EC2NodeClass, parsed *v1.Parse
 		messages = append(messages, fmt.Sprintf("spec.kubelet has fields not applied by the %s AMI family that would be silently dropped: %s",
 			nodeClass.AMIFamily(), strings.Join(sets.List(unsupported), ", ")))
 	}
+	if parsed != nil {
+		messages = append(messages, validateClusterDNSSupported(nodeClass.AMIFamily(), parsed.ClusterDNS)...)
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(messages, "; "))
+}
+
+// clusterDNSRegex matches the characters used by IP addresses, hostnames, and comma-separated lists of them. It's
+// deliberately not an IP address check, since the AL2 bootstrap script splits the value on commas.
+var clusterDNSRegex = regexp.MustCompile(`^[A-Za-z0-9.:,%_ -]*$`)
+
+// validateClusterDNSSupported returns a message for each reason a family other than AL2023 or Custom can't apply clusterDNS.
+func validateClusterDNSSupported(amiFamily string, clusterDNS []string) []string {
+	var messages []string
 	// These families pass clusterDNS to a single-valued bootstrap parameter (--dns-cluster-ip on AL2,
 	// -DNSClusterIP on Windows, cluster-dns-ip on Bottlerocket), so only the first entry reaches the
 	// kubelet and the rest are dropped. On AL2 the first entry also decides the node's --ip-family
 	// (see bootstrap.EKS.isIPv6), so a mixed IPv4/IPv6 list would have whichever entry came first
 	// silently choose for the whole node. Karpenter's own default is a single discovered kube-dns
 	// address, so this can only trip on a list the user set.
-	if parsed != nil && len(parsed.ClusterDNS) > 1 {
+	if len(clusterDNS) > 1 {
 		messages = append(messages, fmt.Sprintf("spec.kubelet.clusterDNS: the %s AMI family doesn't accept multiple entries, only one, but %d were set",
-			nodeClass.AMIFamily(), len(parsed.ClusterDNS)))
+			amiFamily, len(clusterDNS)))
 	}
 	// AL2 and Windows render clusterDNS into the bootstrap script, while Bottlerocket writes it as structured settings.
-	if parsed != nil && nodeClass.AMIFamily() != v1.AMIFamilyBottlerocket && !lo.EveryBy(parsed.ClusterDNS, clusterDNSRegex.MatchString) {
+	if amiFamily != v1.AMIFamilyBottlerocket && !lo.EveryBy(clusterDNS, clusterDNSRegex.MatchString) {
 		messages = append(messages, "spec.kubelet.clusterDNS: contains characters that aren't valid in an IP address or hostname")
 	}
-	if len(messages) == 0 {
-		return nil
-	}
-	return errors.New(strings.Join(messages, "; "))
+	return messages
 }
 
 func getNetworkInterfacesInput(ncNetworkInterfaces []*amifamily.ResolvedNetworkInterface, subnet *v1.Subnet) []ec2types.InstanceNetworkInterfaceSpecification {
