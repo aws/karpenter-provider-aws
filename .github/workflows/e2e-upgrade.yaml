@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       from_git_ref:
-        description: "Git ref to upgrade from. Defaults to the latest release"
+        description: "Git ref to upgrade from. Defaults to the latest patch release of the minor to_git_ref is based on"
         type: string
       region:
         type: choice
@@ -33,7 +33,7 @@ on:
   workflow_call:
     inputs:
       from_git_ref:
-        description: "Git ref to upgrade from. Defaults to the latest release"
+        description: "Git ref to upgrade from. Defaults to the latest patch release of the minor to_git_ref is based on"
         type: string
       to_git_ref:
         type: string
@@ -59,7 +59,7 @@ env:
 jobs:
   run-suite:
     permissions:
-      contents: read # gh release view
+      contents: read # gh release list, gh api compare
       id-token: write # aws-actions/configure-aws-credentials@v4.0.1
       statuses: write # ./.github/actions/commit-status/start
     name: suite-upgrade
@@ -82,11 +82,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          # Default to the latest patch of the release line to_git_ref is on: the newest minor whose vX.Y.0 is an
+          # ancestor of to_git_ref. The repo-wide latest release can be a newer minor (or an older LTS patch), which
+          # would make a release branch "upgrade" by downgrading
           if [[ -z "$FROM_GIT_REF" ]]; then
-            FROM_GIT_REF=$(gh release view --repo "$REPOSITORY" --json tagName --jq .tagName)
+            releases=$(gh release list --repo "$REPOSITORY" --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -r)
+            for minor in $(sed -E 's/^(v[0-9]+\.[0-9]+)\..*/\1/' <<< "$releases" | uniq); do
+              status=$(gh api "repos/$REPOSITORY/compare/$minor.0...$TO_GIT_REF" --jq .status || true)
+              if [[ "$status" == "ahead" || "$status" == "identical" ]]; then
+                FROM_GIT_REF=$(grep -m1 -F "$minor." <<< "$releases")
+                break
+              fi
+            done
           fi
           if [[ -z "$FROM_GIT_REF" ]]; then
-            echo "::error::unable to resolve the latest release of $REPOSITORY"
+            echo "::error::unable to resolve the latest release of $REPOSITORY that $TO_GIT_REF is based on"
             exit 1
           fi
           echo "Upgrading from \"$FROM_GIT_REF\""
