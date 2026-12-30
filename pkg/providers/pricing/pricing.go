@@ -212,9 +212,6 @@ func (p *DefaultProvider) UpdateOnDemandPricing(ctx context.Context) error {
 		return nil
 	}
 
-	p.muOnDemand.Lock()
-	defer p.muOnDemand.Unlock()
-
 	wg.Go(func() {
 		onDemandPrices, onDemandErr = p.fetchOnDemandPricing(ctx,
 			pricingtypes.Filter{
@@ -254,6 +251,11 @@ func (p *DefaultProvider) UpdateOnDemandPricing(ctx context.Context) error {
 	if len(onDemandPrices) == 0 || len(onDemandMetalPrices) == 0 {
 		return fmt.Errorf("no on-demand pricing found")
 	}
+
+	// Only hold the lock while swapping in the new prices. Holding it across the GetProducts calls blocks every price
+	// reader (and the liveness probe) for as long as the Pricing API takes to answer or time out.
+	p.muOnDemand.Lock()
+	defer p.muOnDemand.Unlock()
 
 	// Maintain previously retrieved pricing data
 	p.onDemandPrices = lo.Assign(p.onDemandPrices, onDemandPrices, onDemandMetalPrices)
