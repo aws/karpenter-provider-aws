@@ -1305,6 +1305,7 @@ Number of on-demand or orphaned nodes not moved in the last pass, by reason.
     - `nodepool_incompatible` — The NodePool requirements don't allow the reserved labels.
     - `no_capacity` — Every compatible capacity reservation is full.
     - `pod_incompatible` — A pod on the node requires labels the reserved node wouldn't have.
+    - `daemonset_incompatible` — A DaemonSet that tolerates the node's taints would start running on it once it's labeled reserved.
     - `waiting_for_target` — EC2 queued the node for its target capacity reservation, which is full. EC2 covers it when a slot frees, and rejects moving it elsewhere.
 
 ### `karpenter_capacity_reservation_migration_coverage_duration_seconds`

@@ -71,6 +71,7 @@ var (
 			{Name: reasonNodePoolIncompatible, Help: "The NodePool requirements don't allow the reserved labels."},
 			{Name: reasonNoCapacity, Help: "Every compatible capacity reservation is full."},
 			{Name: reasonPodIncompatible, Help: "A pod on the node requires labels the reserved node wouldn't have."},
+			{Name: reasonDaemonSetIncompatible, Help: "A DaemonSet that tolerates the node's taints would start running on it once it's labeled reserved."},
 			{Name: reasonWaitingForTarget, Help: "EC2 queued the node for its target capacity reservation, which is full. EC2 covers it when a slot frees, and rejects moving it elsewhere."},
 		},
 	}
