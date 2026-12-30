@@ -48,7 +48,7 @@ func (s *SQSAPI) Reset() {
 	s.DeleteMessageBehavior.Reset()
 }
 
-//nolint:revive,stylecheck
+//nolint:revive
 func (s *SQSAPI) GetQueueUrl(_ context.Context, input *sqs.GetQueueUrlInput, _ ...func(*sqs.Options)) (*sqs.GetQueueUrlOutput, error) {
 	return s.GetQueueURLBehavior.Invoke(input, func(_ *sqs.GetQueueUrlInput) (*sqs.GetQueueUrlOutput, error) {
 		return &sqs.GetQueueUrlOutput{
