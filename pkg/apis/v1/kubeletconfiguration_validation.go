@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,7 +66,9 @@ func validateEvictionThreshold(field, key, value string) error {
 		// The kubelet reads a percentage as a fraction of the resource and rejects anything outside
 		// [0,100]. resource.ParseQuantity would accept the bare number too, so it's the range check
 		// that gives the percentage form meaning rather than making it a synonym for a quantity.
-		if v, err := strconv.ParseFloat(pct, 64); err != nil || v < 0 || v > 100 {
+		// ParseFloat also parses "NaN", which the range check can't catch since it compares false to
+		// everything.
+		if v, err := strconv.ParseFloat(pct, 64); err != nil || math.IsNaN(v) || v < 0 || v > 100 {
 			return fmt.Errorf("spec.kubelet.%s[%s]: %q must be a percentage or a resource quantity", field, key, value)
 		}
 		return nil

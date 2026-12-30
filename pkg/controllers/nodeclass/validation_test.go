@@ -331,6 +331,100 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("imageGCLowThresholdPercent below 0", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
 				ImageGCLowThresholdPercent: lo.ToPtr[int32](-10),
 			})),
+			Entry("evictionHard percentage that isn't a number", test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{
+				EvictionHard: map[string]string{"memory.available": "NaN%"},
+			})),
+		)
+	})
+	Context("Block Device Mapping Validation", func() {
+		ebs := &v1.BlockDevice{VolumeSize: lo.ToPtr("20Gi")}
+		DescribeTable("should set InvalidBlockDeviceMappings when an entry can't be launched with",
+			func(message string, bdms ...*v1.BlockDeviceMapping) {
+				nodeClass.Spec.BlockDeviceMappings = bdms
+				ExpectApplied(ctx, env.Client, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				condition := nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+				Expect(condition.IsFalse()).To(BeTrue())
+				Expect(condition.Reason).To(Equal(nodeclass.ConditionReasonInvalidBlockDeviceMappings))
+				Expect(condition.Message).To(Equal(message))
+				Expect(nodeClass.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
+			},
+			Entry("root volume without ebs", "spec.blockDeviceMappings[0].ebs: must be set",
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), RootVolume: true}),
+			Entry("ebs without deviceName", "spec.blockDeviceMappings[0].deviceName: must be set",
+				&v1.BlockDeviceMapping{EBS: ebs}),
+			Entry("ebs with an empty deviceName", "spec.blockDeviceMappings[0].deviceName: must be set",
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr(""), EBS: ebs}),
+			Entry("invalid entry after a valid one", "spec.blockDeviceMappings[1].deviceName: must be set; spec.blockDeviceMappings[1].ebs: must be set",
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: ebs}, &v1.BlockDeviceMapping{}),
+		)
+		DescribeTable("should mark a ready NodeClass that hasn't been edited NotReady when an entry doesn't set ebs",
+			func(disableDryRun bool) {
+				controller = nodeclass.NewController(
+					awsEnv.Clock,
+					env.Client,
+					cloudProvider,
+					events.NewRecorder(&record.FakeRecorder{}),
+					fake.DefaultRegion,
+					awsEnv.SubnetProvider,
+					awsEnv.SecurityGroupProvider,
+					awsEnv.AMIProvider,
+					awsEnv.InstanceProfileProvider,
+					awsEnv.InstanceTypesProvider,
+					awsEnv.LaunchTemplateProvider,
+					awsEnv.CapacityReservationProvider,
+					awsEnv.PlacementGroupProvider,
+					awsEnv.RootVolumeProvider,
+					awsEnv.EC2API,
+					awsEnv.ValidationCache,
+					awsEnv.RecreationCache,
+					awsEnv.AMIResolver,
+					awsEnv.CELEnvironment,
+					disableDryRun,
+				)
+				nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{DeviceName: lo.ToPtr("/dev/xvdb")}}
+				ExpectApplied(ctx, env.Client, nodeClass)
+				for _, condition := range []string{
+					v1.ConditionTypeAMIsReady,
+					v1.ConditionTypeSubnetsReady,
+					v1.ConditionTypeSecurityGroupsReady,
+					v1.ConditionTypeInstanceProfileReady,
+					v1.ConditionTypeCapacityReservationsReady,
+					v1.ConditionTypePlacementGroupReady,
+					v1.ConditionTypeValidationSucceeded,
+				} {
+					nodeClass.StatusConditions().SetTrue(condition)
+				}
+				ExpectApplied(ctx, env.Client, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				ready := nodeClass.StatusConditions().Get(status.ConditionReady)
+				Expect(ready.IsTrue()).To(BeTrue())
+				Expect(ready.ObservedGeneration).To(Equal(nodeClass.Generation))
+
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).Reason).To(Equal(nodeclass.ConditionReasonInvalidBlockDeviceMappings))
+				Expect(nodeClass.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
+			},
+			Entry("with dry run enabled", false),
+			Entry("with dry run disabled", true),
+		)
+		DescribeTable("should accept entries that set deviceName and ebs",
+			func(family string, bdms ...*v1.BlockDeviceMapping) {
+				nodeClass.Spec.AMIFamily = lo.ToPtr(family)
+				nodeClass.Spec.AMISelectorTerms = []v1.AMISelectorTerm{{Tags: map[string]string{"*": "*"}}}
+				nodeClass.Spec.BlockDeviceMappings = bdms
+				ExpectApplied(ctx, env.Client, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				Expect(nodeClass.StatusConditions().IsTrue(v1.ConditionTypeValidationSucceeded)).To(BeTrue())
+			},
+			Entry("none", v1.AMIFamilyAL2023),
+			Entry("root volume with only a snapshot", v1.AMIFamilyAL2023,
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), RootVolume: true, EBS: &v1.BlockDevice{SnapshotID: lo.ToPtr("snap-xxxxxxxx")}}),
+			Entry("several volumes on a custom AMI", v1.AMIFamilyCustom,
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: ebs}, &v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvdb"), EBS: ebs}),
 		)
 	})
 	Context("Kubelet Field AMI Family Support", func() {
@@ -363,6 +457,38 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 			Entry("multiple clusterDNS entries on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10", "10.0.0.11"}})),
 			Entry("multiple clusterDNS entries on Bottlerocket", v1.AMIFamilyBottlerocket, []v1.AMISelectorTerm{{Alias: "bottlerocket@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10", "10.0.0.11"}})),
 			Entry("multiple clusterDNS entries on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10", "10.0.0.11"}})),
+			Entry("clusterDNS with a single quote on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10' text"}})),
+			Entry("clusterDNS with a double quote on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{`10.0.0.10"`}})),
+			Entry("clusterDNS with a typographic quote on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10\u2019"}})),
+			Entry("clusterDNS with a dollar sign on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"$10.0.0.10"}})),
+			Entry("clusterDNS with a backtick on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10`"}})),
+			Entry("clusterDNS with a semicolon on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10;"}})),
+			Entry("clusterDNS with angle brackets on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"<10.0.0.10>"}})),
+			Entry("clusterDNS with a slash on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.0/16"}})),
+			Entry("clusterDNS with a newline on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10\n"}})),
+			Entry("clusterDNS with a non-ASCII letter on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{Alias: "al2@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"d\u00e9"}})),
+			Entry("clusterDNS with a single quote on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"10.0.0.10' text"}})),
+			Entry("clusterDNS with angle brackets on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: []string{"<10.0.0.10>"}})),
+		)
+		DescribeTable("should accept clusterDNS with",
+			func(family string, terms []v1.AMISelectorTerm, clusterDNS ...string) {
+				nodeClass.Spec.AMIFamily = lo.ToPtr(family)
+				nodeClass.Spec.AMISelectorTerms = terms
+				nodeClass.Spec.Kubelet = test.MustMakeKubeletConfiguration(v1.ParsedKubeletConfig{ClusterDNS: clusterDNS})
+				ExpectApplied(ctx, env.Client, nodeClass)
+				ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+				nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+				Expect(nodeClass.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsTrue()).To(BeTrue())
+			},
+			Entry("an empty entry on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, ""),
+			Entry("an IPv4 address on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "10.0.0.10"),
+			Entry("an IPv6 address on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "fd4b:121b:812b::a"),
+			Entry("a zoned IPv6 address on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "fe80::a%eth0"),
+			Entry("comma-separated addresses on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "fd4b:121b:812b::a, fd4b:121b:812b::b"),
+			Entry("a hostname on AL2", v1.AMIFamilyAL2, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "kube-dns.kube_system.svc"),
+			Entry("an IPv4 address on Windows", v1.AMIFamilyWindows2022, []v1.AMISelectorTerm{{Alias: "windows2022@latest"}}, "10.0.0.10"),
+			Entry("an address range after an address on AL2023", v1.AMIFamilyAL2023, []v1.AMISelectorTerm{{Alias: "al2023@latest"}}, "10.0.0.10", "10.0.0.11/32"),
+			Entry("an address range on Custom", v1.AMIFamilyCustom, []v1.AMISelectorTerm{{ID: "ami-12345"}}, "10.0.0.11/32"),
 		)
 		It("should accept multiple clusterDNS entries on AL2023, which renders the whole list", func() {
 			nodeClass.Spec.AMIFamily = lo.ToPtr(v1.AMIFamilyAL2023)
@@ -489,7 +615,8 @@ var _ = Describe("NodeClass Validation Status Controller", func() {
 		)
 		It("should reject a loosely matched but invalid volumeSize CEL expression", func() {
 			nodeClass.Spec.BlockDeviceMappings = []*v1.BlockDeviceMapping{{
-				EBS: &v1.BlockDevice{VolumeSize: aws.String("foo vcpus")},
+				DeviceName: aws.String("/dev/xvda"),
+				EBS:        &v1.BlockDevice{VolumeSize: aws.String("foo vcpus")},
 			}}
 			ExpectApplied(ctx, env.Client, nodeClass)
 			err := ExpectObjectReconcileFailed(ctx, env.Client, controller, nodeClass)

@@ -3264,7 +3264,8 @@ eviction-max-pod-grace-period = 10
 					},
 				}
 				setup(opts)
-				input := launchtemplate.NewCreateLaunchTemplateInputBuilder(opts, ipFamily, "").Build(ctx)
+				input, err := launchtemplate.NewCreateLaunchTemplateInputBuilder(opts, ipFamily, "").Build(ctx)
+				Expect(err).ToNot(HaveOccurred())
 				assertFn(input)
 			},
 			Entry("should fallback to IPPrefixCount when SecondaryIPPrefixCount is nil for IPv4",

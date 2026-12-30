@@ -1429,6 +1429,53 @@ var _ = Describe("InstanceTypeProvider", func() {
 					Expect(it.Overhead.EvictionThreshold.Memory().String()).To(Equal("100Mi"))
 				})
 			})
+			DescribeTable("should resolve every eviction threshold form that validation accepts",
+				func(value string, expected func(capacity float64) float64) {
+					nodeClass.Spec.Kubelet = v1.KubeletConfiguration{
+						"evictionHard": v1.JSONValue(map[string]string{instancetype.MemoryAvailable: value, instancetype.NodeFSAvailable: value}),
+					}
+					Expect(v1.ValidateKubeletConfig(nodeClass.Spec.Kubelet)).To(BeEmpty())
+					it, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+					Expect(err).ToNot(HaveOccurred())
+					for _, name := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
+						Expect(it.Overhead.EvictionThreshold.Name(name, resource.BinarySI).AsApproximateFloat64()).To(
+							BeNumerically("~", expected(it.Capacity.Name(name, resource.BinarySI).AsApproximateFloat64()), 1), string(name))
+					}
+				},
+				Entry("percentage", "5%", func(capacity float64) float64 { return capacity * 0.05 }),
+				Entry("fractional percentage", ".5%", func(capacity float64) float64 { return capacity * 0.005 }),
+				Entry("signed percentage", "+5%", func(capacity float64) float64 { return capacity * 0.05 }),
+				Entry("negative zero percentage", "-0%", func(float64) float64 { return 0 }),
+				Entry("exponent percentage", "1e1%", func(capacity float64) float64 { return capacity * 0.1 }),
+				Entry("very small percentage", "1e-300%", func(float64) float64 { return 1 }),
+				Entry("hexadecimal percentage", "0x1p-2%", func(capacity float64) float64 { return capacity * 0.0025 }),
+				Entry("disabled threshold", "100%", func(float64) float64 { return 0 }),
+				Entry("quantity", "500Mi", func(float64) float64 { return 500 * 1024 * 1024 }),
+				Entry("exponent quantity", "1e9", func(float64) float64 { return 1e9 }),
+			)
+			DescribeTable("should use the default thresholds when evictionHard has a value that validation rejects",
+				func(value string) {
+					expected, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+					Expect(err).ToNot(HaveOccurred())
+
+					nodeClass.Spec.Kubelet = v1.KubeletConfiguration{
+						"evictionHard": v1.JSONValue(map[string]string{instancetype.MemoryAvailable: value, instancetype.NodeFSAvailable: value}),
+					}
+					Expect(v1.ValidateKubeletConfig(nodeClass.Spec.Kubelet)).ToNot(BeEmpty())
+					it, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+					Expect(err).ToNot(HaveOccurred())
+					Expect(it.Overhead.EvictionThreshold).To(BeComparableTo(expected.Overhead.EvictionThreshold))
+				},
+				Entry("NaN percentage", "NaN%"),
+				Entry("infinite percentage", "Inf%"),
+				Entry("percentage that overflows", "1e308%"),
+				Entry("percentage above 100", "150%"),
+				Entry("negative percentage", "-5%"),
+				Entry("negative quantity", "-1Gi"),
+				Entry("percentage that isn't a number", "lots%"),
+				Entry("quantity that doesn't parse", "lots"),
+				Entry("empty", ""),
+			)
 			Context("Eviction Soft", func() {
 				It("should use default threshold when only evictionSoft is specified", func() {
 					kc := &v1.ParsedKubeletConfig{
@@ -2669,6 +2716,25 @@ var _ = Describe("InstanceTypeProvider", func() {
 				Expect(*ltInput.LaunchTemplateData.BlockDeviceMappings[0].Ebs.VolumeInitializationRate).To(Equal(int32(100)))
 			})
 		})
+	})
+	Context("Incomplete Block Device Mappings", func() {
+		// The validation controller rejects these, but instance types are still listed for an EC2NodeClass that isn't ready
+		DescribeTable("should still compute ephemeral storage",
+			func(family, expected string, bdms ...*v1.BlockDeviceMapping) {
+				nodeClass.Spec.AMIFamily = lo.ToPtr(family)
+				nodeClass.Spec.BlockDeviceMappings = bdms
+				it, err := awsEnv.InstanceTypesProvider.Get(ctx, nodeClass, "m5.large")
+				Expect(err).ToNot(HaveOccurred())
+				Expect(it.Capacity.StorageEphemeral().String()).To(Equal(expected))
+			},
+			Entry("root volume without ebs", v1.AMIFamilyAL2023, "20Gi", &v1.BlockDeviceMapping{RootVolume: true}),
+			Entry("root volume without ebs on a custom AMI", v1.AMIFamilyCustom, "20Gi", &v1.BlockDeviceMapping{RootVolume: true}),
+			Entry("ebs without deviceName", v1.AMIFamilyAL2023, "20Gi", &v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("50Gi")}}),
+			Entry("ebs without deviceName before the root device", v1.AMIFamilyAL2023, "30Gi",
+				&v1.BlockDeviceMapping{EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("50Gi")}},
+				&v1.BlockDeviceMapping{DeviceName: lo.ToPtr("/dev/xvda"), EBS: &v1.BlockDevice{VolumeSize: lo.ToPtr("30Gi")}}),
+			Entry("nil entry", v1.AMIFamilyAL2023, "20Gi", nil),
+		)
 	})
 	Context("Volume Attachment Limits", func() {
 		DescribeTable("should only launch nodes that can attach every EBS volume a pod uses",
