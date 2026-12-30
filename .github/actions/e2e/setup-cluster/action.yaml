@@ -40,7 +40,7 @@ inputs:
   git_ref:
     description: "The git commit, tag, or branch to check out. Requires a corresponding Karpenter snapshot release"
   karpenter_git_ref:
-    description: "The git commit, tag, or branch of the Karpenter to install. Defaults to git_ref. Requires a corresponding Karpenter snapshot release"
+    description: "The git commit, tag, or branch of the Karpenter to install. Defaults to git_ref. A vX.Y.Z tag installs the published chart; any other ref requires a corresponding Karpenter snapshot release"
   enable_local_zones:
     description: "Whether to include local zones in the VPC created for the cluster."
     default: 'false'
@@ -337,6 +337,8 @@ runs:
           signature="oidc-quota"
         elif grep -q "Concurrent resource level operations" "$log"; then
           signature="cfn-throttle"
+        elif grep -qE "curl: \([0-9]+\)" "$log"; then
+          signature="download-failure"
         fi
       fi
       echo "cluster setup failure signature: $signature"

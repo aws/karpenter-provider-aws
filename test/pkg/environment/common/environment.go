@@ -61,6 +61,7 @@ type Environment struct {
 	Monitor    *Monitor
 
 	StartingNodeCount int
+	CheckedRestarts   map[string]int
 
 	ExternalController *ExternalController
 }

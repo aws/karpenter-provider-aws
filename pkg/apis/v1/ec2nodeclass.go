@@ -175,7 +175,21 @@ type EC2NodeClassSpec struct {
 	// CPUOptions defines the CPU options for the instance.
 	// +optional
 	CPUOptions *CPUOptions `json:"cpuOptions,omitempty"`
+	// AMIDriftAction controls how Karpenter resolves AMI drift. ReplaceNode, the default, replaces the node.
+	// ReplaceRootVolume replaces the instance's root volume from the new AMI in place, when AMI drift is the
+	// only drift and every in-place check passes; otherwise the node is replaced.
+	// +kubebuilder:validation:Enum:={ReplaceNode,ReplaceRootVolume}
+	// +optional
+	AMIDriftAction *AMIDriftAction `json:"amiDriftAction,omitempty" hash:"ignore"`
 }
+
+// AMIDriftAction controls how Karpenter resolves AMI drift.
+type AMIDriftAction string
+
+const (
+	AMIDriftActionReplaceNode       AMIDriftAction = "ReplaceNode"
+	AMIDriftActionReplaceRootVolume AMIDriftAction = "ReplaceRootVolume"
+)
 
 // SubnetSelectorTerm defines selection logic for a subnet used by Karpenter to launch nodes.
 // If multiple fields are used for selection, the requirements are ANDed.
@@ -401,6 +415,7 @@ type BlockDeviceMapping struct {
 	// EBS contains parameters used to automatically set up EBS volumes when an instance is launched.
 	// +kubebuilder:validation:XValidation:message="snapshotID or volumeSize must be defined",rule="has(self.snapshotID) || has(self.volumeSize)"
 	// +kubebuilder:validation:XValidation:message="snapshotID must be set when volumeInitializationRate is set",rule="!has(self.volumeInitializationRate) || (has(self.snapshotID) && self.snapshotID != '')"
+	// +kubebuilder:validation:XValidation:message="iops must be set when volumeType is io1, io2, or io2a",rule="!has(self.volumeType) || !(self.volumeType in ['io1', 'io2', 'io2a']) || has(self.iops)"
 	// +optional
 	EBS *BlockDevice `json:"ebs,omitempty"`
 	// RootVolume is a flag indicating if this device is mounted as kubelet root dir. You can
@@ -418,7 +433,7 @@ type BlockDevice struct {
 	// a volume from a snapshot, you can't specify an encryption value.
 	// +optional
 	Encrypted *bool `json:"encrypted,omitempty"`
-	// IOPS is the number of I/O operations per second (IOPS). For gp3, io1, and io2 volumes,
+	// IOPS is the number of I/O operations per second (IOPS). For gp3, gp3a, io1, io2, and io2a volumes,
 	// this represents the number of IOPS that are provisioned for the volume. For
 	// gp2 volumes, this represents the baseline performance of the volume and the
 	// rate at which the volume accumulates I/O credits for bursting.
@@ -427,15 +442,19 @@ type BlockDevice struct {
 	//
 	//    * gp3: 3,000-80,000 IOPS
 	//
+	//    * gp3a: 1,000-80,000 IOPS
+	//
 	//    * io1: 100-64,000 IOPS
 	//
 	//    * io2: 100-256,000 IOPS
 	//
-	// For io1 volumes, we guarantee 64,000 IOPS and for io2 volumes 256,000 IOPS only
+	//    * io2a: 100-256,000 IOPS
+	//
+	// For io1 volumes, we guarantee 64,000 IOPS and for io2 and io2a volumes 256,000 IOPS only
 	// for Instances built on the Nitro System (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-types.html#ec2-nitro-instances).
 	// Other instance families guarantee performance up to 32,000 IOPS.
 	//
-	// This parameter is supported for io1, io2, and gp3 volumes only. This parameter
+	// This parameter is supported for io1, io2, io2a, gp3, and gp3a volumes only. This parameter
 	// is not supported for gp2, st1, sc1, or standard volumes.
 	// +optional
 	IOPS *int64 `json:"iops,omitempty"`
@@ -445,7 +464,7 @@ type BlockDevice struct {
 	// SnapshotID is the ID of an EBS snapshot
 	// +optional
 	SnapshotID *string `json:"snapshotID,omitempty"`
-	// Throughput to provision for a gp3 volume, with a maximum of 2,000 MiB/s.
+	// Throughput to provision for a gp3 or gp3a volume, with a maximum of 2,000 MiB/s.
 	// Valid Range: Minimum value of 125. Maximum value of 2000.
 	// +optional
 	Throughput *int64 `json:"throughput,omitempty"`
@@ -469,9 +488,13 @@ type BlockDevice struct {
 	//
 	//    * gp3: 1-65,536
 	//
+	//    * gp3a: 1-65,536
+	//
 	//    * io1: 4-16,384
 	//
 	//    * io2: 4-65,536
+	//
+	//    * io2a: 4-65,536
 	//
 	//    * st1 and sc1: 125-16,384
 	//
@@ -485,7 +508,7 @@ type BlockDevice struct {
 	// VolumeType of the block device.
 	// For more information, see Amazon EBS volume types (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/EBSVolumeTypes.html)
 	// in the Amazon Elastic Compute Cloud User Guide.
-	// +kubebuilder:validation:Enum:={standard,io1,io2,gp2,sc1,st1,gp3}
+	// +kubebuilder:validation:Enum:={standard,io1,io2,io2a,gp2,sc1,st1,gp3,gp3a}
 	// +optional
 	VolumeType *string `json:"volumeType,omitempty"`
 }
@@ -604,6 +627,10 @@ func (in *EC2NodeClass) specWithNormalizedVolumeSizes() EC2NodeClassSpec {
 		}
 	}
 	return spec
+}
+
+func (in *EC2NodeClass) ReplacesRootVolumeOnAMIDrift() bool {
+	return lo.FromPtr(in.Spec.AMIDriftAction) == AMIDriftActionReplaceRootVolume
 }
 
 func (in *EC2NodeClass) LegacyInstanceProfileName(clusterName, region string) string {

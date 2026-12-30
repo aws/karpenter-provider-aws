@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       from_git_ref:
-        description: "Git ref to upgrade from. Defaults to the latest release"
+        description: "Git ref to upgrade from. Defaults to the latest patch release of the minor to_git_ref is based on"
         type: string
       region:
         type: choice
@@ -16,7 +16,6 @@ on:
       k8s_version:
         type: choice
         options:
-          - "1.31"
           - "1.32"
           - "1.33"
           - "1.34"
@@ -34,7 +33,7 @@ on:
   workflow_call:
     inputs:
       from_git_ref:
-        description: "Git ref to upgrade from. Defaults to the latest release"
+        description: "Git ref to upgrade from. Defaults to the latest patch release of the minor to_git_ref is based on"
         type: string
       to_git_ref:
         type: string
@@ -55,10 +54,12 @@ on:
     secrets:
       SLACK_WEBHOOK_URL:
         required: true
+env:
+  GOPROXY: "https://proxy.golang.org|direct"
 jobs:
   run-suite:
     permissions:
-      contents: read # gh release view
+      contents: read # gh release list, gh api compare
       id-token: write # aws-actions/configure-aws-credentials@v4.0.1
       statuses: write # ./.github/actions/commit-status/start
     name: suite-upgrade
@@ -77,20 +78,40 @@ jobs:
         name: resolve from_git_ref
         env:
           FROM_GIT_REF: ${{ inputs.from_git_ref }}
+          TO_GIT_REF: ${{ inputs.to_git_ref }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          # Default to the latest patch of the release line to_git_ref is on: the newest minor whose vX.Y.0 is an
+          # ancestor of to_git_ref. The repo-wide latest release can be a newer minor (or an older LTS patch), which
+          # would make a release branch "upgrade" by downgrading
           if [[ -z "$FROM_GIT_REF" ]]; then
-            FROM_GIT_REF=$(gh release view --repo "$REPOSITORY" --json tagName --jq .tagName)
+            releases=$(gh release list --repo "$REPOSITORY" --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -r)
+            for minor in $(sed -E 's/^(v[0-9]+\.[0-9]+)\..*/\1/' <<< "$releases" | uniq); do
+              status=$(gh api "repos/$REPOSITORY/compare/$minor.0...$TO_GIT_REF" --jq .status || true)
+              if [[ "$status" == "ahead" || "$status" == "identical" ]]; then
+                FROM_GIT_REF=$(grep -m1 -F "$minor." <<< "$releases")
+                break
+              fi
+            done
           fi
           if [[ -z "$FROM_GIT_REF" ]]; then
-            echo "::error::unable to resolve the latest release of $REPOSITORY"
+            echo "::error::unable to resolve the latest release of $REPOSITORY that $TO_GIT_REF is based on"
             exit 1
           fi
           echo "Upgrading from \"$FROM_GIT_REF\""
-          echo FROM_GIT_REF="$FROM_GIT_REF" >> "$GITHUB_OUTPUT"
+          # Branches whose setup-cluster has no karpenter_git_ref build the whole cluster from the from-ref
+          if yq -e '.inputs.karpenter_git_ref' .github/actions/e2e/setup-cluster/action.yaml > /dev/null; then
+            SETUP_GIT_REF="$TO_GIT_REF"
+          else
+            SETUP_GIT_REF="$FROM_GIT_REF"
+          fi
+          {
+            echo FROM_GIT_REF="$FROM_GIT_REF"
+            echo SETUP_GIT_REF="$SETUP_GIT_REF"
+          } >> "$GITHUB_OUTPUT"
       - name: configure aws credentials
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::${{ vars.CI_ACCOUNT_ID }}:role/${{ vars.CI_ROLE_NAME }}
           aws-region: ${{ inputs.region }}
@@ -114,7 +135,7 @@ jobs:
           ip_family: IPv4 # Set the value to IPv6 if IPv6 suite, else IPv4
           # Build the cluster with this ref's eksctl config and IAM so it already has what the upgraded Karpenter needs
           # (e.g. zonal shift), and only install Karpenter from the from-ref
-          git_ref: ${{ inputs.to_git_ref }}
+          git_ref: ${{ steps.resolve-from-git-ref.outputs.SETUP_GIT_REF }}
           karpenter_git_ref: ${{ steps.resolve-from-git-ref.outputs.FROM_GIT_REF }}
           ecr_account_id: ${{ vars.SNAPSHOT_ACCOUNT_ID }}
           ecr_region: ${{ vars.SNAPSHOT_REGION }}

@@ -51,6 +51,13 @@ If you have another option for using IAM credentials with workloads (e.g. [kube2
 
 {{% script file="./content/en/{VERSION}/getting-started/migrating-from-cas/scripts/step04-controller-iam.sh" language="bash" %}}
 
+{{% alert title="Note" color="warning" %}}
+Earlier versions of this guide used a broader controller policy that was not scoped to the cluster.
+If you already created `KarpenterControllerRole-${CLUSTER_NAME}`, re-run the `controller-policy.json` and `aws iam put-role-policy` commands above to replace it.
+Use the policy from the docs version that matches your Karpenter controller.
+If your controller is older than v1.0, upgrade it first, because this policy requires the `eks:eks-cluster-name` tag that Karpenter adds from v1.0.
+{{% /alert %}}
+
 ## Add tags to subnets and security groups
 
 We need to add tags to our nodegroup subnets so Karpenter will know which subnets to use.
@@ -92,7 +99,7 @@ One for your Karpenter node role and one for your existing node group.
 First set the Karpenter release you want to deploy.
 
 ```bash
-export KARPENTER_VERSION="1.15.3"
+export KARPENTER_VERSION="1.16.0"
 ```
 
 We can now generate a full Karpenter deployment yaml from the Helm chart.
@@ -132,7 +139,7 @@ Now that our deployment is ready we can create the karpenter namespace, create t
 
 ## Create default NodePool
 
-We need to create a default NodePool so Karpenter knows what types of nodes we want for unscheduled workloads. You can refer to some of the [example NodePool](https://github.com/aws/karpenter/tree/v1.15.3/examples/v1) for specific needs.
+We need to create a default NodePool so Karpenter knows what types of nodes we want for unscheduled workloads. You can refer to some of the [example NodePool](https://github.com/aws/karpenter/tree/v1.16.0/examples/v1) for specific needs.
 
 {{% script file="./content/en/{VERSION}/getting-started/migrating-from-cas/scripts/step10-create-nodepool.sh" language="bash" %}}
 

@@ -67,7 +67,7 @@ var _ = BeforeSuite(func() {
 	awsEnv = test.NewEnvironment(ctx, env)
 
 	cloudProvider := cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, events.NewRecorder(&record.FakeRecorder{}),
-		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""))
+		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""), awsEnv.RootVolumeProvider)
 	controller = expiration.NewController(awsEnv.Clock, env.Client, cloudProvider, awsEnv.CapacityReservationProvider)
 })
 
@@ -123,6 +123,21 @@ var _ = Describe("Capacity Reservation Expiration Controller", func() {
 		ncs = ExpectNodeClaims(ctx, env.Client)
 		Expect(ncs).To(HaveLen(1))
 		Expect(ncs[0].Name).To(Equal("cr-active"))
+	})
+	It("should describe each reservation once, however many NodeClaims are in it", func() {
+		cr := makeCapacityReservation("cr-shared", withEndTime(awsEnv.Clock.Now().Add(time.Hour*24)))
+		awsEnv.EC2API.DescribeCapacityReservationsOutput.Set(&ec2.DescribeCapacityReservationsOutput{
+			CapacityReservations: []ec2types.CapacityReservation{cr},
+		})
+		awsEnv.CapacityReservationCache.Flush()
+		for range 5 {
+			ExpectApplied(ctx, env.Client, coretest.NodeClaim(karpv1.NodeClaim{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.LabelCapacityReservationID: "cr-shared"}},
+			}))
+		}
+		ExpectSingletonReconciled(ctx, controller)
+		Expect(awsEnv.EC2API.DescribeCapacityReservationsInputs.Len()).To(Equal(1))
+		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(5))
 	})
 	It("should not delete nodeclaims associated with standard capacity reservations within the capacity block expiration window", func() {
 		crs := []ec2types.CapacityReservation{

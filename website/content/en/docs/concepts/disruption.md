@@ -147,6 +147,10 @@ Karpenter records each scoring decision so you can see why an action was or wasn
 
 When a Deployment scales in, the ReplicaSet controller doesn't know which nodes Karpenter wants to consolidate. The alpha `PodDeletionCostManagement` feature gate lets Karpenter steer ReplicaSet scale-down toward those nodes. See [Pod Deletion Cost]({{<ref "pod-deletion-cost.md" >}}).
 
+#### VPA predictions
+
+When Karpenter moves pods that a Vertical Pod Autoscaler manages, VPA sets the recreated pods' requests to its recommendation. The alpha `PredictionEnabled` feature gate lets Karpenter use those recommendations, instead of the pods' current requests, when it decides whether the pods fit on other nodes and how large a replacement node should be. See [VPA Predictions]({{<ref "vpa-predictions.md" >}}).
+
 #### Spot consolidation
 For spot nodes, Karpenter has deletion consolidation enabled by default. If you would like to enable replacement with spot consolidation, you need to enable the feature through the [`SpotToSpotConsolidation` feature flag]({{<ref "../reference/settings#features-gates" >}}).
 
@@ -191,6 +195,14 @@ Read the [Drift Design](https://github.com/aws/karpenter-core/blob/main/designs/
 Karpenter will add the `Drifted` status condition on NodeClaims if the NodeClaim is drifted from its owning NodePool. Karpenter will also remove the `Drifted` status condition if either:
 1. The `Drift` feature gate is not enabled but the NodeClaim is drifted, Karpenter will remove the status condition.
 2. The NodeClaim isn't drifted, but has the status condition, Karpenter will remove it.
+
+#### In-Place AMI Updates
+By default, drift replaces the node.
+When an EC2NodeClass sets [`amiDriftAction: ReplaceRootVolume`]({{<ref "./nodeclasses#specamidriftaction" >}}) and both the `ReplaceRootVolume` [AWS feature gate]({{<ref "../reference/settings#aws-specific-feature-gates" >}}) and the `InPlaceDrift` [feature gate]({{<ref "../reference/settings#feature-gates" >}}) are enabled, a node drifted only by its AMI keeps its instance instead: Karpenter drains it, replaces its root volume with one restored from the new AMI through a reboot, and waits for it to become `Ready`.
+This keeps instance-store data and capacity at the cost of a longer pod outage, since no replacement is launched first.
+These reboots count against the `Drifted` [disruption budget]({{<ref "#nodepool-disruption-budgets" >}}) until the node is initialized again.
+Nodes that fail a check, or whose replacement fails, are replaced as usual.
+See [Updating AMIs In Place]({{<ref "../tasks/managing-amis#updating-amis-in-place" >}}) for when to use it and how it works.
 
 ### Terminate-First Disruption
 
@@ -244,16 +256,16 @@ To stop a rollout, add a `Drifted` budget of `nodes: "0"` to the NodePool. It st
 
 <i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> Karpenter v1.1.0 [alpha]({{<ref "../reference/settings#feature-gates" >}})
 
-Node Auto Repair automatically identifies and repairs unhealthy nodes in your cluster, either by replacing them or by [rebooting them in place](#repair-actions). Nodes can experience various types of failures affecting their hardware, file systems, or container environments. These failures are surfaced through node status conditions, set either by the kubelet or by a node diagnostic agent such as the [EKS Node Monitoring Agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health.html). When a node reports one of the [monitored conditions](#monitored-node-conditions) for longer than that condition's toleration duration, Karpenter repairs it.
+Node Auto Repair automatically identifies and repairs unhealthy nodes in your cluster, either by replacing them or by [rebooting them in place](#repair-actions). Nodes can experience various types of failures affecting their hardware, file systems, or container environments. These failures are surfaced through node status conditions, set by the kubelet, by Karpenter from [EC2 status checks](#interruption), or by a node diagnostic agent such as the [EKS Node Monitoring Agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health.html). When a node reports one of the [monitored conditions](#monitored-node-conditions) for longer than that condition's toleration duration, Karpenter repairs it.
 Karpenter only repairs nodes owned by a NodePool. Karpenter never repairs a NodeClaim without a NodePool, and emits a `DisruptionBlocked` event on every such NodeClaim, healthy or not. [Legacy Node Repair](#legacy-node-repair) still repairs these NodeClaims.
 
 To enable Node Auto Repair:
-  1. Ensure you have a [Node Monitoring Agent](https://docs.aws.amazon.com/en_us/eks/latest/userguide/node-health.html) deployed or any agent that will add status conditions to nodes that are supported (e.g., Node Problem Detector)
+  1. Ensure you have a [Node Monitoring Agent](https://docs.aws.amazon.com/en_us/eks/latest/userguide/node-health.html) deployed or any agent that will add status conditions to nodes that are supported (e.g., Node Problem Detector). Note: Repairing conditions from [EC2 status checks](#interruption) doesn't require an agent since Karpenter adds them.
   2. Enable the feature flag: `NodeRepair=true`. See [Feature Gates]({{<ref "../reference/settings#feature-gates" >}}).
 
 Node repair is a graceful disruption method, and it follows the same [standard disruption process](#disruption-controller) as Drift and Consolidation:
 * **Pre-spin:** For a replacement, Karpenter simulates rescheduling the node's pods and launches only the replacement nodes the pods need. It waits for them to become ready, and only then terminates the unhealthy node. If the pods fit on other nodes, Karpenter launches no replacement and just deletes the node. If the node's pods can't be rescheduled, Karpenter emits a `DisruptionBlocked` event on the node and its NodeClaim and retries later.
-* **Budgets:** Repair is rate limited by [NodePool Disruption Budgets](#nodepool-disruption-budgets) under the `Unhealthy` reason. Budgets without `reasons` apply to `Unhealthy` too, so a `nodes: "0"` budget without `reasons` pauses repair while it's active. Unlike other reasons, nodes that are `NotReady` don't use up the `Unhealthy` budget, so they don't block their own repair. Only nodes that are already being deleted or [rebooted](#repair-actions) count against it. Karpenter repairs nodes that never finished initializing without checking budgets. The 20% threshold below still applies to all of these nodes.
+* **Budgets:** Repair is rate limited by [NodePool Disruption Budgets](#nodepool-disruption-budgets) that list the `Unhealthy` reason. A budget without `reasons` defaults to `Empty`, `Drifted` and `Underutilized`, so it doesn't limit repair, and neither does the default `nodes: 10%` budget. To limit or pause repair, add a budget with `reasons: ["Unhealthy"]`. Unlike other reasons, nodes that are `NotReady` don't use up the `Unhealthy` budget, so they don't block their own repair. Only nodes that are already being deleted or [rebooted](#repair-actions) count against it. Karpenter repairs nodes that never finished initializing without checking budgets. The 20% threshold below still applies to all of these nodes.
 * **Drain:** Karpenter drains the node through the [Termination Controller]({{<ref "#termination-controller" >}}), which respects PDBs. Each [monitored condition](#monitored-node-conditions) has a termination grace period that bounds the drain. Karpenter uses the shorter of that period and the NodeClaim's [`terminationGracePeriod`](#terminationgraceperiod). A termination grace period of `0` means Karpenter skips the drain. Pods with blocking PDBs or the `karpenter.sh/do-not-disrupt` annotation don't stop Karpenter from selecting a node for repair, and can't delay its drain past the termination grace period.
 * **Ordering:** When several nodes are eligible, Karpenter repairs the node that has been unhealthy past its toleration duration the longest.
 
@@ -300,22 +312,33 @@ Karpenter records reboot outcomes in the `karpenter_nodes_reboots_total` [metric
 
 #### Monitored Node Conditions
 
-Karpenter repairs nodes that report the following node status conditions. `Ready` is reported by the kubelet. The other conditions are reported by the [EKS Node Monitoring Agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health.html).
+Karpenter repairs nodes that report the following node status conditions. `Ready` is reported by the kubelet. `EC2StatusReady` is reported by Karpenter from [EC2 DescribeInstanceStatus](#interruption). The other conditions are reported by the [EKS Node Monitoring Agent](https://docs.aws.amazon.com/eks/latest/userguide/node-health.html).
 A policy matches the condition's reason with a [Go regular expression](https://pkg.go.dev/regexp/syntax); a reason that no other policy matches uses the default policy. The toleration duration is how long a node must report the condition before Karpenter repairs it. The termination grace period bounds the drain, as described above. Policies with the `RebootNode` action reboot the node only with the `RebootForRepair` AWS feature gate enabled; otherwise they replace it on the same toleration duration and termination grace period.
 
 [comment]: <> (the content below is generated from hack/docs/repairpolicies_gen/main.go)
 
 | Condition Type | Status | Reason | Toleration Duration | Termination Grace Period | Action |
 |---|---|---|---|---|---|
+| `EC2StatusReady` | `False` | Any | 2 minutes | 5 minutes | `ReplaceNode` |
 | `Ready` | `False` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
 | `Ready` | `Unknown` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
-| `AcceleratedHardwareReady` | `False` | `.*XID(46\|48\|54\|62\|63\|95\|109\|110\|136\|140\|143\|155\|156\|158).*` | 10 minutes | 5 minutes | `RebootNode` |
-| `AcceleratedHardwareReady` | `False` | `.*XID(64\|74\|79\|119\|120).*` | 10 minutes | 5 minutes | `ReplaceNode` |
-| `AcceleratedHardwareReady` | `False` | Any reason not matched by another policy for the condition | 30 minutes | 10 minutes | `ReplaceNode` |
+| `AcceleratedHardwareReady` | `False` | `.*XID(46\|48\|54\|62\|63\|95\|109\|110\|119\|120\|136\|140\|143\|155\|156\|158).*` | 10 minutes | 5 minutes | `RebootNode` |
+| `AcceleratedHardwareReady` | `Unknown` | `.*XID(46\|48\|54\|62\|63\|95\|109\|110\|119\|120\|136\|140\|143\|155\|156\|158).*` | 10 minutes | 5 minutes | `RebootNode` |
+| `AcceleratedHardwareReady` | `False` | `^(NvidiaDriverUnresponsive\|FabricManagerNotStarted)$` | 10 minutes | 5 minutes | `RebootNode` |
+| `AcceleratedHardwareReady` | `Unknown` | `^(NvidiaDriverUnresponsive\|FabricManagerNotStarted)$` | 10 minutes | 5 minutes | `RebootNode` |
+| `AcceleratedHardwareReady` | `False` | `.*XID(64\|74\|79\|142\|151).*` | 10 minutes | 5 minutes | `ReplaceNode` |
+| `AcceleratedHardwareReady` | `Unknown` | `.*XID(64\|74\|79\|142\|151).*` | 10 minutes | 5 minutes | `ReplaceNode` |
+| `AcceleratedHardwareReady` | `False` | `^DCGM` | Never | 10 minutes | `ReplaceNode` |
+| `AcceleratedHardwareReady` | `Unknown` | `^DCGM` | Never | 10 minutes | `ReplaceNode` |
+| `AcceleratedHardwareReady` | `False` | Any reason not matched by another policy for the condition | 10 minutes | 10 minutes | `ReplaceNode` |
 | `StorageReady` | `False` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
+| `StorageReady` | `Unknown` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
 | `NetworkingReady` | `False` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
+| `NetworkingReady` | `Unknown` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
 | `KernelReady` | `False` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
+| `KernelReady` | `Unknown` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
 | `ContainerRuntimeReady` | `False` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
+| `ContainerRuntimeReady` | `Unknown` | Any | 30 minutes | 10 minutes | `ReplaceNode` |
 
 [comment]: <> (end docs generated content from hack/docs/repairpolicies_gen/main.go)
 
@@ -384,7 +407,7 @@ If interruption-handling is enabled, Karpenter will watch for upcoming involunta
 * Scheduled Change Health Events (Maintenance Events) 
 * Instance Terminating Events 
 * Instance Stopping Events 
-* Instance Status Check Failures
+* Instance Status Check Failures (unless `NodeRepair=true` and `--legacy-node-repair` is not set in which case [Node Auto Repair](#node-auto-repair) handles these).
 
 When Karpenter detects one of these events will occur to your nodes, it automatically taints, drains, and terminates the node(s) ahead of the interruption event to give the maximum amount of time for workload cleanup prior to compute disruption. This enables scenarios where the `terminationGracePeriod` for your workloads may be long or cleanup for your workloads is critical, and you want enough time to be able to gracefully clean-up your pods.
 
@@ -407,6 +430,17 @@ Additionally, Karpenter utilizes the [EC2 DescribeInstanceStatus](https://docs.a
 * Scheduled Maintenance Events - surfaces upcoming maintenance events that may affect the instance
 
 These status checks do not require the `--interruption-queue` to be configured, just EC2 DescribeInstanceStatus IAM permissions.
+
+When `NodeRepair=true` and `--legacy-node-repair` is not set, [Node Auto Repair](#node-auto-repair) (rather than interruption handling) handles System Status and Instance Status failures. Karpenter sets the `EC2StatusReady` condition to:
+* `False` with reason `SystemReachabilityFailed` when the System Status check fails.
+* `False` with reason `InstanceReachabilityFailed` when only the Instance Status check fails.
+* `True` with reason `NoImpairmentReported` when neither check fails.
+
+The transition time of a `False` condition is when EC2 first reported the failure. Node Auto Repair then replaces the node under [its usual rules](#node-auto-repair).
+
+In this mode, `karpenter_interruption_instance_status_unhealthy_total` only counts Scheduled Maintenance Events, and replacements for failed system/instance status checks are counted with `reason="unhealthy"` in `karpenter_nodeclaims_disrupted_total` and `condition="ec2_status_ready"` in `karpenter_nodeclaims_unhealthy_disrupted_total`. In this mode, Karpenter no longer logs `detected unhealthy instance owned by cluster` or publishes the `InstanceUnhealthy` event for these failures. The `EC2StatusReady` condition transition and Node Auto Repair's logs and events report them instead.
+
+Scheduled Maintenance Events are handled as interruptions regardless of `NodeRepair`.
 
 ## Controls
 
@@ -442,15 +476,15 @@ The pod will be deleted as soon as the Node begins to drain, and it will not rec
 
 ### NodePool Disruption Budgets
 
-You can rate limit Karpenter's disruption through the NodePool's `spec.disruption.budgets`. If undefined, Karpenter will default to one budget with `nodes: 10%`. Budgets will consider nodes that are actively being deleted for any reason, and will only block Karpenter from disrupting nodes voluntarily through drift, emptiness, consolidation, and node repair. Note that NodePool Disruption Budgets do not prevent Karpenter from terminating expired nodes.
+You can rate limit Karpenter's disruption through the NodePool's `spec.disruption.budgets`. If undefined, Karpenter will default to one budget with `nodes: 10%` for the `Empty`, `Drifted` and `Underutilized` reasons. Budgets will consider nodes that are actively being deleted for any reason, and will only block Karpenter from disrupting nodes voluntarily through drift, emptiness, consolidation, and node repair. Note that NodePool Disruption Budgets do not prevent Karpenter from terminating expired nodes.
 
 #### Reasons
-Karpenter allows specifying if a budget applies to any of `Drifted`, `Underutilized`, `Empty`, or `Unhealthy` ([Node Auto Repair]({{<ref "#node-auto-repair" >}})). When a budget has no reasons, it's assumed that it applies to all reasons. When calculating allowed disruptions for a given reason, Karpenter will take the minimum of the budgets that have listed the reason or have left reasons undefined.
+Karpenter allows specifying if a budget applies to any of `Drifted`, `Underutilized`, `Empty`, or `Unhealthy` ([Node Auto Repair]({{<ref "#node-auto-repair" >}})). When a budget has no reasons, they default to `Empty`, `Drifted` and `Underutilized`, so the budget doesn't apply to `Unhealthy`. List `Unhealthy` to have a budget limit node repair. When calculating allowed disruptions for a given reason, Karpenter will take the minimum of the budgets that list the reason.
 
 #### Nodes
 When calculating if a budget will block nodes from disruption, Karpenter lists the total number of initialized nodes owned by a NodePool, subtracting out the nodes owned by that NodePool that are currently being deleted or [rebooted](#repair-actions) and nodes that are NotReady. Nodes that aren't initialized yet, and nodes whose instance is already terminating, aren't counted at all. For the `Unhealthy` reason, NotReady nodes are not subtracted, since they are the nodes that repair replaces. If the number of nodes being deleted by Karpenter or any other processes is greater than the number of allowed disruptions, disruption for this node will not proceed.
 
-If the budget is configured with a percentage value, such as `20%`, Karpenter will calculate the number of allowed disruptions as `allowed_disruptions = roundup(total * percentage) - total_deleting - total_notready`. If otherwise defined as a non-percentage value, Karpenter will simply use that number as a static ceiling `non_percentage_value - total_deleting - total_notready`. For the `Unhealthy` reason, Karpenter leaves out `- total_notready`. For example, in a NodePool with 10 nodes, 2 of them NotReady, and a `10%` budget, Karpenter allows `roundup(10 * 0.1) - 0 = 1` repair, but no other disruptions. Because the percentage rounds up, any non-zero percentage allows at least one disruption in a NodePool with nodes, before subtracting. For multiple budgets in a NodePool, Karpenter will take the minimum value (most restrictive) of each of the budgets.
+If the budget is configured with a percentage value, such as `20%`, Karpenter will calculate the number of allowed disruptions as `allowed_disruptions = roundup(total * percentage) - total_deleting - total_notready`. If otherwise defined as a non-percentage value, Karpenter will simply use that number as a static ceiling `non_percentage_value - total_deleting - total_notready`. For the `Unhealthy` reason, Karpenter leaves out `- total_notready`. For example, in a NodePool with 10 nodes, 2 of them NotReady, and a `10%` budget that lists every reason, Karpenter allows `roundup(10 * 0.1) - 0 = 1` repair, but no other disruptions. Because the percentage rounds up, any non-zero percentage allows at least one disruption in a NodePool with nodes, before subtracting. For multiple budgets in a NodePool, Karpenter will take the minimum value (most restrictive) of each of the budgets.
 
 For example, the following NodePool with three budgets defines the following requirements:
 - The first budget will only allow 20% of nodes owned by that NodePool to be disrupted if it's empty or drifted. For instance, if there were 19 nodes owned by the NodePool, 4 empty or drifted nodes could be disrupted, rounding up from `19 * .2 = 3.8`.
@@ -651,7 +685,7 @@ metadata:
 
 #### Example: Disable Disruption on a NodePool
 
-To disable disruption for all nodes launched by a NodePool, you can configure its `.spec.disruption.budgets`. Setting a budget of zero nodes will prevent any of those nodes from being considered for voluntary disruption.
+To disable disruption for all nodes launched by a NodePool, you can configure its `.spec.disruption.budgets`. Setting a budget of zero nodes will prevent any of those nodes from being considered for drift, emptiness or consolidation.
 
 ```yaml
 apiVersion: karpenter.sh/v1
@@ -664,7 +698,7 @@ spec:
       - nodes: "0"
 ```
 
-Since [Node Auto Repair]({{<ref "#node-auto-repair" >}}) is a voluntary disruption method, this also stops Karpenter from repairing these nodes, except for nodes that never finished initializing. To stop other disruption but keep repairing nodes, list the reasons:
+This budget has no `reasons`, so it defaults to `Empty`, `Drifted` and `Underutilized`, and [Node Auto Repair]({{<ref "#node-auto-repair" >}}) keeps repairing these nodes. To also stop repair, list every reason, including `Unhealthy`. Since `1.16`, a budget without `reasons` no longer covers `Unhealthy`, so a `nodes: "0"` budget pauses repair only if it lists it:
 
 ```yaml
 apiVersion: karpenter.sh/v1
@@ -675,7 +709,7 @@ spec:
   disruption:
     budgets:
       - nodes: "0"
-        reasons: ["Empty", "Drifted", "Underutilized"]
-      - nodes: "10%"
-        reasons: ["Unhealthy"]
+        reasons: ["Empty", "Drifted", "Underutilized", "Unhealthy"]
 ```
+
+Karpenter still repairs nodes that never finished initializing, since those skip budgets.

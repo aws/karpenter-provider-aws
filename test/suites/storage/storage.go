@@ -50,6 +50,17 @@ var NodePool *karpv1.NodePool
 func RegisterTests() bool {
 	Describe("Persistent Volumes", func() {
 		Context("Static", func() {
+			BeforeEach(func() {
+				csiDriver := &storagev1.CSIDriver{
+					ObjectMeta: metav1.ObjectMeta{Name: "test.driver"},
+					Spec:       storagev1.CSIDriverSpec{AttachRequired: lo.ToPtr(false)},
+				}
+				DeferCleanup(func() {
+					Env.ExpectDeleted(csiDriver)
+					Env.EventuallyExpectNotFound(csiDriver)
+				})
+				Env.ExpectCreatedOrUpdated(csiDriver)
+			})
 			It("should run a pod with a pre-bound persistent volume (empty storage class)", func() {
 				pvc := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
 					VolumeName:       "test-volume",

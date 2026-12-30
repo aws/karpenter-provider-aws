@@ -16,6 +16,7 @@ package instance_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -78,7 +79,7 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	awsEnv = test.NewEnvironment(ctx, env)
 	cloudProvider = cloudprovider.New(awsEnv.InstanceTypesProvider, awsEnv.InstanceProvider, events.NewRecorder(&record.FakeRecorder{}),
-		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""))
+		env.Client, awsEnv.AMIProvider, awsEnv.SecurityGroupProvider, awsEnv.CapacityReservationProvider, awsEnv.PlacementGroupProvider, awsEnv.InstanceTypeStore, lo.ToPtr(""), awsEnv.RootVolumeProvider)
 })
 
 var _ = AfterSuite(func() {
@@ -690,6 +691,35 @@ var _ = Describe("InstanceProvider", func() {
 		after := counterValue("karpenter_cloudprovider_instance_launch_failures_total", labels)
 		Expect(after - before).To(Equal(float64(1)))
 	})
+	It("should return a VolumeTypeNotAvailableInZone create error without marking offerings unavailable", func() {
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		awsEnv.EC2API.CreateFleetBehavior.Output.Set(&ec2.CreateFleetOutput{
+			Instances: []ec2types.CreateFleetInstance{},
+			Errors: []ec2types.CreateFleetError{
+				{
+					ErrorCode:    lo.ToPtr("VolumeTypeNotAvailableInZone"),
+					ErrorMessage: lo.ToPtr("Instance launch can not be fulfilled as 'gp3a' volumes are not supported in this zone."),
+					LaunchTemplateAndOverrides: &ec2types.LaunchTemplateAndOverridesResponse{
+						Overrides: &ec2types.FleetLaunchTemplateOverrides{
+							InstanceType:     "m5.xlarge",
+							AvailabilityZone: lo.ToPtr("test-zone-1a"),
+						},
+					},
+				},
+			},
+		})
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		_, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeFalse())
+		createErr := &corecloudprovider.CreateError{}
+		Expect(errors.As(err, &createErr)).To(BeTrue())
+		Expect(createErr.ConditionReason).To(Equal("VolumeTypeNotAvailableInZone"))
+		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.xlarge", "test-zone-1a",
+			test.GetSubnetsFromZone("test-zone-1a", nodeClass.ZoneInfo()), karpv1.CapacityTypeOnDemand)).To(BeFalse())
+	})
 	It("should treat instances which launched into open ODCRs as on-demand when the ReservedCapacity gate is disabled", func() {
 		id := fake.InstanceID()
 		awsEnv.EC2API.DescribeInstancesBehavior.Output.Set(&ec2.DescribeInstancesOutput{
@@ -1287,6 +1317,12 @@ var _ = Describe("InstanceProvider", func() {
 			after := counterValue("karpenter_cloudprovider_instance_termination_failures_total", labels)
 			Expect(after - before).To(Equal(float64(0)))
 		})
+		It("should not call ModifyInstanceCapacityReservationAttributes for instances in a zonally shifted AZ", func() {
+			err := awsEnv.InstanceProvider.ModifyCapacityReservationTarget(ctx, instanceID, "cr-1")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("zonally shifted"))
+			Expect(awsEnv.EC2API.ModifyInstanceCapacityReservationAttributesBehavior.Calls()).To(Equal(0))
+		})
 		It("should not call RebootInstances for instances in a zonally shifted AZ", func() {
 			err := awsEnv.InstanceProvider.Reboot(ctx, instanceID, "op-1")
 			Expect(err).To(HaveOccurred())
@@ -1371,6 +1407,21 @@ var _ = Describe("InstanceProvider", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(awsEnv.EC2API.CreateTagsBehavior.CalledWithInput.Len()).To(Equal(1))
 			})
+		})
+	})
+	Context("ModifyCapacityReservationTarget", func() {
+		// Rollback safety rests on this shape: released versions classify capacity-reservations-only and covered as reserved.
+		It("should re-target the instance with preference capacity-reservations-only", func() {
+			ec2Instance := test.EC2Instance(ec2types.Instance{})
+			awsEnv.EC2API.Instances.Store(aws.ToString(ec2Instance.InstanceId), ec2Instance)
+			Expect(awsEnv.InstanceProvider.ModifyCapacityReservationTarget(ctx, aws.ToString(ec2Instance.InstanceId), "cr-1")).To(Succeed())
+			Expect(awsEnv.EC2API.ModifyInstanceCapacityReservationAttributesBehavior.CalledWithInput.Pop().CapacityReservationSpecification).To(Equal(&ec2types.CapacityReservationSpecification{
+				CapacityReservationPreference: ec2types.CapacityReservationPreferenceCapacityReservationsOnly,
+				CapacityReservationTarget:     &ec2types.CapacityReservationTarget{CapacityReservationId: aws.String("cr-1")},
+			}))
+			inst, err := awsEnv.InstanceProvider.Get(ctx, aws.ToString(ec2Instance.InstanceId), instance.SkipCache)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(inst.CapacityType).To(Equal(karpv1.CapacityTypeReserved))
 		})
 	})
 	Context("Cache Eviction", func() {

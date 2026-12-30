@@ -39,16 +39,25 @@ func (w Windows) Script(_ context.Context) (string, error) {
 	}
 
 	userData.WriteString("[string]$EKSBootstrapScriptFile = \"$env:ProgramFiles\\Amazon\\EKS\\Start-EKSBootstrap.ps1\"\n")
-	fmt.Fprintf(&userData, `& $EKSBootstrapScriptFile -EKSClusterName '%s' -APIServerEndpoint '%s'`, w.ClusterName, w.ClusterEndpoint)
+	fmt.Fprintf(&userData, `& $EKSBootstrapScriptFile -EKSClusterName %s -APIServerEndpoint %s`, powershellQuote(w.ClusterName), powershellQuote(w.ClusterEndpoint))
 	if w.CABundle != nil {
-		fmt.Fprintf(&userData, ` -Base64ClusterCA '%s'`, *w.CABundle)
+		fmt.Fprintf(&userData, ` -Base64ClusterCA %s`, powershellQuote(*w.CABundle))
 	}
 	if args := w.kubeletExtraArgs(); len(args) > 0 {
-		fmt.Fprintf(&userData, ` -KubeletExtraArgs '%s'`, strings.Join(args, " "))
+		fmt.Fprintf(&userData, ` -KubeletExtraArgs %s`, powershellQuote(strings.Join(args, " ")))
 	}
 	if w.KubeletConfig != nil && len(w.KubeletConfig.ClusterDNS) > 0 {
-		fmt.Fprintf(&userData, ` -DNSClusterIP '%s'`, w.KubeletConfig.ClusterDNS[0])
+		fmt.Fprintf(&userData, ` -DNSClusterIP %s`, powershellQuote(w.KubeletConfig.ClusterDNS[0]))
 	}
 	userData.WriteString("\n</powershell>")
 	return base64.StdEncoding.EncodeToString(userData.Bytes()), nil
+}
+
+// powershellQuotes doubles every character PowerShell accepts as a single quote, which includes the typographic ones.
+var powershellQuotes = strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b")
+
+// powershellQuote returns value as a single-quoted PowerShell string, in which only a quote is special and is written
+// by doubling it.
+func powershellQuote(value string) string {
+	return "'" + powershellQuotes.Replace(value) + "'"
 }

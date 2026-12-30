@@ -17,10 +17,12 @@ package offering
 import (
 	"context"
 	"fmt"
+	"weak"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
@@ -30,7 +32,16 @@ import (
 
 // PlacementGroupResolver expands each offering into N offerings (one per partition) for partition placement groups.
 // This enables the scheduler to use TopologySpreadConstraints with the partition topology key.
-type PlacementGroupResolver struct{}
+// Expansions are memoized per source offering, so repeated calls return the same offerings and resolvers later in the
+// chain can cache on them. An entry is dropped once its source offering is freed.
+type PlacementGroupResolver struct {
+	expanded sourceMemo[placementGroupKey, cloudprovider.Offering, []*cloudprovider.Offering]
+}
+
+type placementGroupKey struct {
+	source     weak.Pointer[cloudprovider.Offering]
+	partitions int
+}
 
 func (r *PlacementGroupResolver) ResolveOfferings(
 	_ context.Context,
@@ -52,19 +63,37 @@ func (r *PlacementGroupResolver) ResolveOfferings(
 	}
 	expanded := make([]*cloudprovider.Offering, 0, len(offerings)*partitionCount)
 	for _, offering := range offerings {
-		for partition := 1; partition <= partitionCount; partition++ {
-			reqs := scheduling.NewRequirements(offering.Requirements.Values()...)
-			reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupPartition, corev1.NodeSelectorOpIn, fmt.Sprintf("%d", partition)))
-			expanded = append(expanded, &cloudprovider.Offering{
-				Requirements:        reqs,
-				Price:               offering.Price,
-				Available:           offering.Available,
-				Compatible:          offering.Compatible,
-				ReservationCapacity: offering.ReservationCapacity,
-				CapacityOverride:    offering.CapacityOverride,
-				OverheadOverride:    offering.OverheadOverride,
-			})
-		}
+		expanded = append(expanded, r.partitioned(offering, partitionCount)...)
 	}
 	return expanded
+}
+
+// partitioned returns the offering's partition copies. The returned slice is shared, so callers must not modify it.
+// Reserved offerings are rebuilt on every call by the reserved capacity resolver, so they aren't memoized.
+func (r *PlacementGroupResolver) partitioned(offering *cloudprovider.Offering, partitionCount int) []*cloudprovider.Offering {
+	if offering.CapacityType() == karpv1.CapacityTypeReserved {
+		return expandPartitions(offering, partitionCount)
+	}
+	key := placementGroupKey{source: weak.Make(offering), partitions: partitionCount}
+	return r.expanded.get(key, offering, func() []*cloudprovider.Offering {
+		return expandPartitions(offering, partitionCount)
+	})
+}
+
+func expandPartitions(offering *cloudprovider.Offering, partitionCount int) []*cloudprovider.Offering {
+	out := make([]*cloudprovider.Offering, 0, partitionCount)
+	for partition := 1; partition <= partitionCount; partition++ {
+		reqs := scheduling.NewRequirements(offering.Requirements.Values()...)
+		reqs.Add(scheduling.NewRequirement(v1.LabelPlacementGroupPartition, corev1.NodeSelectorOpIn, fmt.Sprintf("%d", partition)))
+		out = append(out, &cloudprovider.Offering{
+			Requirements:        reqs,
+			Price:               offering.Price,
+			Available:           offering.Available,
+			Compatible:          offering.Compatible,
+			ReservationCapacity: offering.ReservationCapacity,
+			CapacityOverride:    offering.CapacityOverride,
+			OverheadOverride:    offering.OverheadOverride,
+		})
+	}
+	return out
 }

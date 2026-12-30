@@ -39,6 +39,7 @@ const (
 	ConditionTypeCapacityReservationsReady = "CapacityReservationsReady"
 	ConditionTypeValidationSucceeded       = "ValidationSucceeded"
 	ConditionTypePlacementGroupReady       = "PlacementGroupReady"
+	ConditionTypeInPlaceUpgradeAuthorized  = "InPlaceUpgradeAuthorized"
 )
 
 // Subnet contains resolved Subnet selector values utilized for node launch
@@ -78,7 +79,42 @@ type AMI struct {
 	// Requirements of the AMI to be utilized on an instance type
 	// +required
 	Requirements []corev1.NodeSelectorRequirement `json:"requirements"`
+	// InPlaceUpgrade reports whether nodes can move to this AMI by replacing their root volume in place.
+	// Set only when amiDriftAction is ReplaceRootVolume.
+	// +optional
+	InPlaceUpgrade *InPlaceUpgrade `json:"inPlaceUpgrade,omitempty" hash:"ignore"`
 }
+
+// InPlaceUpgrade is the result of the AMI checks for an in-place root volume replacement.
+type InPlaceUpgrade struct {
+	// Supported is true when nodes can move to this AMI in place, subject to per-node checks.
+	// +required
+	Supported bool `json:"supported"`
+	// Reason names the check that failed when Supported is false.
+	// +optional
+	Reason InPlaceUpgradeReason `json:"reason,omitempty"`
+	// Message describes the failed check when Reason is Unknown or ChecksIncomplete.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// InPlaceUpgradeReason names the AMI check that failed. It has no enum validation so a newer controller can write a
+// new reason against an older CRD.
+type InPlaceUpgradeReason string
+
+const (
+	// InPlaceUpgradeReasonProductCodes is set when the AMI carries Marketplace product codes.
+	InPlaceUpgradeReasonProductCodes InPlaceUpgradeReason = "ProductCodes"
+	// InPlaceUpgradeReasonSnapshotNotReadable is set when the account can't create a volume from the AMI's root
+	// snapshot, or the AMI has no EBS root snapshot.
+	InPlaceUpgradeReasonSnapshotNotReadable InPlaceUpgradeReason = "SnapshotNotReadable"
+	// InPlaceUpgradeReasonUnknown is set when a check couldn't complete. Nodes wait for a grace period before being
+	// replaced.
+	InPlaceUpgradeReasonUnknown InPlaceUpgradeReason = "Unknown"
+	// InPlaceUpgradeReasonChecksIncomplete is set when the checks stayed Unknown for the grace period. Nodes drifting
+	// to the AMI are replaced.
+	InPlaceUpgradeReasonChecksIncomplete InPlaceUpgradeReason = "ChecksIncomplete"
+)
 
 type CapacityReservation struct {
 	// The availability zone the capacity reservation is available in.

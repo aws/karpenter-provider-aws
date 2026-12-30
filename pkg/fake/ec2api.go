@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	stdatomic "sync/atomic"
 	"time"
 
 	"github.com/Pallinder/go-randomdata"
@@ -50,6 +51,7 @@ type CapacityPool struct {
 // pollute each other.
 type EC2Behavior struct {
 	DescribeCapacityReservationsOutput   AtomicPtr[ec2.DescribeCapacityReservationsOutput]
+	DescribeCapacityReservationsInputs   AtomicPtrSlice[ec2.DescribeCapacityReservationsInput]
 	DescribePlacementGroupsOutput        AtomicPtr[ec2.DescribePlacementGroupsOutput]
 	DescribeImagesOutput                 AtomicPtr[ec2.DescribeImagesOutput]
 	DescribeLaunchTemplatesOutput        AtomicPtr[ec2.DescribeLaunchTemplatesOutput]
@@ -74,18 +76,37 @@ type EC2Behavior struct {
 	InsufficientCapacityPools            atomic.Slice[CapacityPool]
 	NextError                            AtomicError
 
+	ModifyInstanceCapacityReservationAttributesBehavior MockedFunction[ec2.ModifyInstanceCapacityReservationAttributesInput, ec2.ModifyInstanceCapacityReservationAttributesOutput]
+	// ModifyLeavesUncovered makes the fake Modify re-target the instance without covering it, as EC2 does while the
+	// target is full.
+	ModifyLeavesUncovered stdatomic.Bool
+
 	Subnets                               sync.Map
 	LaunchTemplates                       sync.Map
 	launchTemplatesToCapacityReservations sync.Map // map[lt-id]cr-id
+	// InvalidCapacityReservationIDs fails DescribeCapacityReservations with the mapped EC2 error code when any requested
+	// ID is in it, as EC2 does.
+	InvalidCapacityReservationIDs sync.Map // map[cr-id]error code
+
+	ReplaceRootVolumeTaskBehavior
 }
 
 type EC2API struct {
 	sdk.EC2API
 	EC2Behavior
+	Snapshots *SnapshotAPI
 }
 
 func NewEC2API() *EC2API {
-	return &EC2API{}
+	return &EC2API{Snapshots: NewSnapshotAPI()}
+}
+
+// DescribeSnapshots sees no snapshot when Snapshots is nil.
+func (e *EC2API) DescribeSnapshots(ctx context.Context, input *ec2.DescribeSnapshotsInput, opts ...func(*ec2.Options)) (*ec2.DescribeSnapshotsOutput, error) {
+	if e.Snapshots == nil {
+		return &ec2.DescribeSnapshotsOutput{}, nil
+	}
+	return e.Snapshots.DescribeSnapshots(ctx, input, opts...)
 }
 
 // DefaultSupportedUsageClasses is a var because []*string can't be a const
@@ -94,6 +115,7 @@ var DefaultSupportedUsageClasses = []ec2types.UsageClassType{ec2types.UsageClass
 // Reset must be called between tests otherwise tests will pollute
 // each other.
 func (e *EC2API) Reset() {
+	e.DescribeCapacityReservationsInputs.Reset()
 	e.DescribeImagesOutput.Reset()
 	e.DescribeLaunchTemplatesOutput.Reset()
 	e.DescribeInstanceTypesOutput.Reset()
@@ -106,6 +128,8 @@ func (e *EC2API) Reset() {
 	e.CreateFleetBehavior.Reset()
 	e.TerminateInstancesBehavior.Reset()
 	e.RebootInstancesBehavior.Reset()
+	e.ModifyInstanceCapacityReservationAttributesBehavior.Reset()
+	e.ModifyLeavesUncovered.Store(false)
 	e.DescribeInstancesBehavior.Reset()
 	e.CreateLaunchTemplateBehavior.Reset()
 	e.CalledWithDescribeImagesInput.Reset()
@@ -123,6 +147,10 @@ func (e *EC2API) Reset() {
 		e.LaunchTemplates.Delete(k)
 		return true
 	})
+	e.InvalidCapacityReservationIDs.Range(func(k, v any) bool {
+		e.InvalidCapacityReservationIDs.Delete(k)
+		return true
+	})
 	e.InsufficientCapacityPools.Reset()
 	e.NextError.Reset()
 
@@ -131,6 +159,10 @@ func (e *EC2API) Reset() {
 		return true
 	})
 	e.RunInstancesBehavior.Reset()
+	e.resetReplaceRootVolumeTasks()
+	if e.Snapshots != nil {
+		e.Snapshots.Reset()
+	}
 }
 
 // validateLaunchTemplateSpecification requires an ID and a pinned version, never a name, $Latest or $Default
@@ -303,6 +335,24 @@ func (e *EC2API) RebootInstances(_ context.Context, input *ec2.RebootInstancesIn
 	})
 }
 
+func (e *EC2API) ModifyInstanceCapacityReservationAttributes(_ context.Context, input *ec2.ModifyInstanceCapacityReservationAttributesInput, _ ...func(*ec2.Options)) (*ec2.ModifyInstanceCapacityReservationAttributesOutput, error) {
+	return e.ModifyInstanceCapacityReservationAttributesBehavior.Invoke(input, func(input *ec2.ModifyInstanceCapacityReservationAttributesInput) (*ec2.ModifyInstanceCapacityReservationAttributesOutput, error) {
+		raw, ok := e.Instances.Load(lo.FromPtr(input.InstanceId))
+		if !ok {
+			return nil, &smithy.GenericAPIError{Code: "InvalidInstanceID.NotFound", Message: fmt.Sprintf("The instance ID '%s' does not exist", lo.FromPtr(input.InstanceId))}
+		}
+		instance := raw.(ec2types.Instance)
+		target := input.CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationId
+		instance.CapacityReservationSpecification = &ec2types.CapacityReservationSpecificationResponse{
+			CapacityReservationPreference: input.CapacityReservationSpecification.CapacityReservationPreference,
+			CapacityReservationTarget:     &ec2types.CapacityReservationTargetResponse{CapacityReservationId: target},
+		}
+		instance.CapacityReservationId = lo.Ternary(e.ModifyLeavesUncovered.Load(), nil, target)
+		e.Instances.Store(lo.FromPtr(instance.InstanceId), instance)
+		return &ec2.ModifyInstanceCapacityReservationAttributesOutput{Return: lo.ToPtr(true)}, nil
+	})
+}
+
 // Then modify the CreateLaunchTemplate method:
 func (e *EC2API) CreateLaunchTemplate(ctx context.Context, input *ec2.CreateLaunchTemplateInput, _ ...func(*ec2.Options)) (*ec2.CreateLaunchTemplateOutput, error) {
 	return e.CreateLaunchTemplateBehavior.Invoke(input, func(input *ec2.CreateLaunchTemplateInput) (*ec2.CreateLaunchTemplateOutput, error) {
@@ -458,9 +508,15 @@ func (e *EC2API) DescribePlacementGroups(_ context.Context, input *ec2.DescribeP
 }
 
 func (e *EC2API) DescribeCapacityReservations(ctx context.Context, input *ec2.DescribeCapacityReservationsInput, _ ...func(*ec2.Options)) (*ec2.DescribeCapacityReservationsOutput, error) {
+	e.DescribeCapacityReservationsInputs.Add(input)
 	if !e.NextError.IsNil() {
 		defer e.NextError.Reset()
 		return nil, e.NextError.Get()
+	}
+	for _, id := range input.CapacityReservationIds {
+		if code, ok := e.InvalidCapacityReservationIDs.Load(id); ok {
+			return nil, &smithy.GenericAPIError{Code: code.(string), Message: fmt.Sprintf("The capacity reservation ID '%s' is invalid", id)}
+		}
 	}
 	if !e.DescribeCapacityReservationsOutput.IsNil() {
 		out := e.DescribeCapacityReservationsOutput.Clone()

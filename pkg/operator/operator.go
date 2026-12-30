@@ -71,6 +71,7 @@ import (
 	"github.com/aws/karpenter-provider-aws/pkg/providers/launchtemplate"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/placementgroup"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/pricing"
+	"github.com/aws/karpenter-provider-aws/pkg/providers/rootvolume"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/securitygroup"
 	ssmp "github.com/aws/karpenter-provider-aws/pkg/providers/ssm"
 	"github.com/aws/karpenter-provider-aws/pkg/providers/subnet"
@@ -105,6 +106,7 @@ type Operator struct {
 	InstanceTypesProvider       *instancetype.DefaultProvider
 	InstanceProvider            instance.Provider
 	InstanceStatusProvider      *instancestatus.DefaultProvider
+	RootVolumeProvider          *rootvolume.DefaultProvider
 	SSMProvider                 ssmp.Provider
 	CapacityReservationProvider capacityreservation.Provider
 	PlacementGroupProvider      placementgroup.Provider
@@ -116,7 +118,7 @@ type Operator struct {
 
 func NewOperator(ctx context.Context, operator *operator.Operator) (context.Context, *Operator) {
 	cfg := prometheusv2.WithPrometheusMetrics(WithUserAgent(lo.Must(config.LoadDefaultConfig(ctx, config.WithHTTPClient(NewAWSSDKHTTPClient())))), crmetrics.Registry)
-	cfg.APIOptions = append(cfg.APIOptions, middleware.StructuredErrorHandler)
+	cfg.APIOptions = append(cfg.APIOptions, middleware.StructuredErrorHandler, WithAPIErrorMetrics)
 	if cfg.Region == "" {
 		log.FromContext(ctx).V(1).Info("retrieving region from IMDS")
 		region, err := imds.NewFromConfig(cfg).GetRegion(ctx, nil)
@@ -230,6 +232,7 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		clusterEndpoint,
 	)
 	capacityReservationProvider := capacityreservation.NewProvider(
+		ctx,
 		ec2api,
 		operator.Clock,
 		cache.New(awscache.DefaultTTL, awscache.DefaultCleanupInterval),
@@ -274,6 +277,14 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		instance.WithEFAProvider(efaProvider),
 	)
 	instanceStatusProvider := instancestatus.NewDefaultProvider(ec2api, operator.Clock)
+	rootVolumeProvider := rootvolume.NewDefaultProvider(
+		ctx,
+		ec2api,
+		operator.Clock,
+		options.FromContext(ctx).ClusterName,
+		cache.New(awscache.RootVolumeTasksTTL, awscache.DefaultCleanupInterval),
+		cache.New(awscache.RootVolumeSnapshotsTTL, awscache.DefaultCleanupInterval),
+	)
 
 	// Setup field indexers on instanceID -- used by the interruption and instance status controllers
 	SetupIndexers(ctx, operator.Manager)
@@ -295,6 +306,7 @@ func NewOperator(ctx context.Context, operator *operator.Operator) (context.Cont
 		InstanceTypesProvider:       instanceTypeProvider,
 		InstanceProvider:            instanceProvider,
 		InstanceStatusProvider:      instanceStatusProvider,
+		RootVolumeProvider:          rootVolumeProvider,
 		SSMProvider:                 ssmProvider,
 		CapacityReservationProvider: capacityReservationProvider,
 		PlacementGroupProvider:      placementGroupProvider,

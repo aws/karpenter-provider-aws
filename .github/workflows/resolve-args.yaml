@@ -10,6 +10,8 @@ on:
         value: ${{ jobs.resolve.outputs.SHOULD_RUN }}
       GIT_REF:
         value: ${{ jobs.resolve.outputs.GIT_REF }}
+      BRANCH:
+        value: ${{ jobs.resolve.outputs.BRANCH }}
 jobs:
   resolve:
     runs-on: ubuntu-latest
@@ -21,6 +23,7 @@ jobs:
     outputs:
       SHOULD_RUN: ${{ steps.resolve-step.outputs.SHOULD_RUN }}
       GIT_REF: ${{ steps.resolve-step.outputs.GIT_REF }}
+      BRANCH: ${{ steps.resolve-step.outputs.BRANCH }}
     steps:
       # Download the artifact and resolve the commit if initiated by PR snapshot
       # Otherwise, use the currently checked-out branch to run the E2E tests against
@@ -57,6 +60,7 @@ jobs:
             if (process.env.EVENT_NAME !== 'workflow_run') {
               core.setOutput('SHOULD_RUN', 'true');
               core.setOutput('GIT_REF', '');
+              core.setOutput('BRANCH', process.env.GITHUB_REF_NAME);
               return;
             }
             if (process.env.MATCH !== 'true') {
@@ -103,5 +107,7 @@ jobs:
             }
 
             core.info(`Verified: ${validReview.user.login} requested '${command}' on commit ${prCommit}`);
+            const { data: pr } = await github.rest.pulls.get({ owner: context.repo.owner, repo: context.repo.repo, pull_number: prNumber });
             core.setOutput('SHOULD_RUN', 'true');
             core.setOutput('GIT_REF', prCommit);
+            core.setOutput('BRANCH', pr.base.ref);

@@ -551,25 +551,26 @@ func ephemeralStorage(info ec2types.InstanceTypeInfo, amiFamily amifamily.AMIFam
 }
 
 func ephemeralStorageFromBlockDeviceMappings(amiFamily amifamily.AMIFamily, blockDeviceMappings []*v1.BlockDeviceMapping) *resource.Quantity {
+	blockDeviceMappings = lo.Compact(blockDeviceMappings)
 	if len(blockDeviceMappings) != 0 {
 		// First check if there's a root volume configured in blockDeviceMappings.
 		if blockDeviceMapping, ok := lo.Find(blockDeviceMappings, func(bdm *v1.BlockDeviceMapping) bool {
 			return bdm.RootVolume
-		}); ok && blockDeviceMapping.EBS.VolumeSize != nil {
+		}); ok && blockDeviceMapping.EBS != nil && blockDeviceMapping.EBS.VolumeSize != nil {
 			return quantityFromVolumeSize(blockDeviceMapping.EBS.VolumeSize)
 		}
 		switch amiFamily.(type) {
 		case *amifamily.Custom:
 			// We can't know if a custom AMI is going to have a volume size.
 			last := blockDeviceMappings[len(blockDeviceMappings)-1]
-			if last != nil && last.EBS != nil && last.EBS.VolumeSize != nil {
+			if last.EBS != nil && last.EBS.VolumeSize != nil {
 				return quantityFromVolumeSize(last.EBS.VolumeSize)
 			}
 			return quantityFromVolumeSize(amifamily.DefaultEBS.VolumeSize)
 		default:
 			// If a block device mapping exists in the provider for the root volume, use the volume size specified in the provider. If not, use the default
 			if blockDeviceMapping, ok := lo.Find(blockDeviceMappings, func(bdm *v1.BlockDeviceMapping) bool {
-				return *bdm.DeviceName == *amiFamily.EphemeralBlockDevice()
+				return lo.FromPtr(bdm.DeviceName) == *amiFamily.EphemeralBlockDevice()
 			}); ok && blockDeviceMapping.EBS != nil && blockDeviceMapping.EBS.VolumeSize != nil {
 				return quantityFromVolumeSize(blockDeviceMapping.EBS.VolumeSize)
 			}
@@ -752,20 +753,16 @@ func evictionThreshold(memory *resource.Quantity, storage *resource.Quantity, ev
 	// Only use evictionHard for allocatable memory calculation
 	// evictionSoft should not impact allocatable capacity as it's only a warning threshold
 	// See: https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/#eviction-thresholds
-	if evictionHard != nil {
-		if v, ok := evictionHard[NodeFSAvailable]; ok {
-			override[corev1.ResourceEphemeralStorage] = computeEvictionSignal(*storage, v)
-		}
+	if threshold, ok := computeEvictionSignal(*storage, evictionHard[NodeFSAvailable]); ok {
+		override[corev1.ResourceEphemeralStorage] = threshold
 	}
 	// Assign merges maps from left to right so overrides will always be taken last
 	return lo.Assign(overhead, override)
 }
 
 func memoryEvictionThreshold(memory *resource.Quantity, evictionHard map[string]string) resource.Quantity {
-	if evictionHard != nil {
-		if v, ok := evictionHard[MemoryAvailable]; ok {
-			return computeEvictionSignal(*memory, v)
-		}
+	if threshold, ok := computeEvictionSignal(*memory, evictionHard[MemoryAvailable]); ok {
+		return threshold
 	}
 	return resource.MustParse("100Mi")
 }
@@ -797,27 +794,25 @@ func lowerKabobCase(s string) string {
 }
 
 // computeEvictionSignal computes the resource quantity value for an eviction signal value, computed off the
-// base capacity value if the signal value is a percentage or as a resource quantity if the signal value isn't a percentage
-func computeEvictionSignal(capacity resource.Quantity, signalValue string) resource.Quantity {
-	if strings.HasSuffix(signalValue, "%") {
-		p := mustParsePercentage(signalValue)
-
+// base capacity value if the signal value is a percentage or as a resource quantity if the signal value isn't a percentage.
+// It returns false if the value is unset or ValidateKubeletConfig rejects it, so the caller keeps its default. A rejected
+// NodeClass can't launch nodes, but its instance types are still resolved, such as for the nodes it already has.
+func computeEvictionSignal(capacity resource.Quantity, signalValue string) (resource.Quantity, bool) {
+	if percentage, ok := strings.CutSuffix(signalValue, "%"); ok {
+		p, err := strconv.ParseFloat(percentage, 64)
+		// ParseFloat also parses "NaN", which the range check can't catch
+		if err != nil || math.IsNaN(p) || p < 0 || p > 100 {
+			return resource.Quantity{}, false
+		}
+		// Setting percentage value to 100% is considered disabling the threshold according to
+		// https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/
+		if p == 100 {
+			p = 0
+		}
 		// Calculation is node.capacity * signalValue if percentage
 		// From https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/#eviction-signals
-		return resource.MustParse(fmt.Sprint(math.Ceil(capacity.AsApproximateFloat64() / 100 * p)))
+		signalValue = fmt.Sprint(math.Ceil(capacity.AsApproximateFloat64() / 100 * p))
 	}
-	return resource.MustParse(signalValue)
-}
-
-func mustParsePercentage(v string) float64 {
-	p, err := strconv.ParseFloat(strings.Trim(v, "%"), 64)
-	if err != nil {
-		panic(fmt.Sprintf("expected percentage value to be a float but got %s, %v", v, err))
-	}
-	// Setting percentage value to 100% is considered disabling the threshold according to
-	// https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/
-	if p == 100 {
-		p = 0
-	}
-	return p
+	q, err := resource.ParseQuantity(signalValue)
+	return q, err == nil && q.Sign() >= 0
 }

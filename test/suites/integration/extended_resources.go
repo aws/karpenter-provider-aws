@@ -76,15 +76,38 @@ func registerExtendedResources() bool {
 				},
 			})
 			selector := labels.SelectorFromSet(dep.Spec.Selector.MatchLabels)
-			test.ReplaceRequirements(NodePool, karpv1.NodeSelectorRequirementWithMinValues{
-				Key:      v1.LabelInstanceCategory,
-				Operator: corev1.NodeSelectorOpExists,
-			})
-			test.ReplaceRequirements(NodePool, karpv1.NodeSelectorRequirementWithMinValues{
-				Key:      v1.LabelInstanceFamily,
-				Operator: corev1.NodeSelectorOpNotIn,
-				Values:   []string{"g6f"},
-			})
+			test.ReplaceRequirements(NodePool,
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      karpv1.CapacityTypeLabelKey,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{karpv1.CapacityTypeSpot, karpv1.CapacityTypeOnDemand},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceCategory,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{"g"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceFamily,
+					Operator: corev1.NodeSelectorOpNotIn,
+					Values:   []string{"g6f"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceGeneration,
+					Operator: corev1.NodeSelectorOpGt,
+					Values:   []string{"3"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceGPUCount,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{"1"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceCPU,
+					Operator: corev1.NodeSelectorOpLt,
+					Values:   []string{"17"},
+				},
+			)
 			Env.ExpectCreated(NodeClass, NodePool, dep)
 			Env.EventuallyExpectHealthyPodCount(selector, numPods)
 			Env.ExpectCreatedNodeCount("==", 1)
@@ -111,15 +134,38 @@ func registerExtendedResources() bool {
 				},
 			})
 			selector := labels.SelectorFromSet(dep.Spec.Selector.MatchLabels)
-			test.ReplaceRequirements(NodePool, karpv1.NodeSelectorRequirementWithMinValues{
-				Key:      v1.LabelInstanceCategory,
-				Operator: corev1.NodeSelectorOpExists,
-			})
-			test.ReplaceRequirements(NodePool, karpv1.NodeSelectorRequirementWithMinValues{
-				Key:      v1.LabelInstanceFamily,
-				Operator: corev1.NodeSelectorOpNotIn,
-				Values:   []string{"g6f"},
-			})
+			test.ReplaceRequirements(NodePool,
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      karpv1.CapacityTypeLabelKey,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{karpv1.CapacityTypeSpot, karpv1.CapacityTypeOnDemand},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceCategory,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{"g"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceFamily,
+					Operator: corev1.NodeSelectorOpNotIn,
+					Values:   []string{"g6f"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceGeneration,
+					Operator: corev1.NodeSelectorOpGt,
+					Values:   []string{"3"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceGPUCount,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{"1"},
+				},
+				karpv1.NodeSelectorRequirementWithMinValues{
+					Key:      v1.LabelInstanceCPU,
+					Operator: corev1.NodeSelectorOpLt,
+					Values:   []string{"17"},
+				},
+			)
 			Env.ExpectCreated(NodeClass, NodePool, dep)
 			Env.EventuallyExpectHealthyPodCount(selector, numPods)
 			Env.ExpectCreatedNodeCount("==", 1)
