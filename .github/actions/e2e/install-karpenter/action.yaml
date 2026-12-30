@@ -23,14 +23,27 @@ inputs:
     description: 'Version of Kubernetes to use for the launched cluster'
     default: "1.36"
   git_ref:
-    description: "The git commit, tag, or branch to check out. Requires a corresponding Karpenter snapshot release"
+    description: "The git commit, tag, or branch of the Karpenter to install. A vX.Y.Z tag installs the published chart; any other ref requires a corresponding Karpenter snapshot release"
   private_cluster:
     description: "Whether the cluster is private or not. Valid values are 'true' or 'false'"
     default: 'false'
 runs:
   using: "composite"
   steps:
-  - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+  # Snapshots expire from the snapshot ECR repo, so a release installs its published chart with this ref's scripts
+  - id: resolve-release
+    name: resolve release version
+    shell: bash
+    env:
+      GIT_REF: ${{ inputs.git_ref }}
+      PRIVATE_CLUSTER: ${{ inputs.private_cluster }}
+    run: |
+      if [[ "$GIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PRIVATE_CLUSTER" != 'true' ]]; then
+        echo "Installing the published $GIT_REF chart"
+        echo RELEASE_VERSION="$GIT_REF" >> "$GITHUB_OUTPUT"
+      fi
+  - if: steps.resolve-release.outputs.RELEASE_VERSION == ''
+    uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
     with:
       ref: ${{ inputs.git_ref }}
   - uses: ./.github/actions/e2e/install-helm
@@ -56,9 +69,15 @@ runs:
       ACCOUNT_ID: ${{ inputs.account_id }}
       CLUSTER_NAME: ${{ inputs.cluster_name }}
       PRIVATE_CLUSTER: ${{ inputs.private_cluster }}
+      KARPENTER_RELEASE_VERSION: ${{ steps.resolve-release.outputs.RELEASE_VERSION }}
     run: |
-      output=$(./test/hack/e2e_scripts/install_karpenter.sh 2>&1)
+      # Capture the exit code so the output is printed even when the install fails (the shell runs with -e)
+      rc=0
+      output=$(./test/hack/e2e_scripts/install_karpenter.sh 2>&1) || rc=$?
       echo "$output"
+      if [[ $rc -ne 0 ]]; then
+        exit "$rc"
+      fi
       if echo "$output" | grep -i "warning.*violate.*podsecurity"; then
         echo "ERROR: Karpenter does not respect restricted Pod Security Standard"
         exit 1
@@ -68,5 +87,6 @@ runs:
     env:
       ECR_ACCOUNT_ID: ${{ inputs.ecr_account_id }}
       ECR_REGION: ${{ inputs.ecr_region }}
+      KARPENTER_RELEASE_VERSION: ${{ steps.resolve-release.outputs.RELEASE_VERSION }}
     run: |
       ./test/hack/e2e_scripts/diff_karpenter.sh

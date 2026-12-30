@@ -1230,6 +1230,33 @@ var _ = Describe("AMIResolver", func() {
 		Entry("should be nil for isob", "us-isob-east-1", nil),
 		Entry("should be nil for isof", "us-isof-south-1", nil),
 	)
+	DescribeTable("should not mutate the EC2NodeClass when removing HTTPProtocolIPv6 for unsupported regions",
+		func(region string) {
+			nodeClass.Spec.MetadataOptions = &v1.MetadataOptions{
+				HTTPEndpoint:            new("enabled"),
+				HTTPProtocolIPv6:        new("disabled"),
+				HTTPPutResponseHopLimit: lo.ToPtr[int64](1),
+				HTTPTokens:              new("required"),
+			}
+			expectedSpec := nodeClass.Spec.DeepCopy()
+			expectedHash := nodeClass.Hash(nil)
+
+			amiResolver := amifamily.NewDefaultResolver(region)
+			launchTemplates, err := amiResolver.Resolve(nodeClass, nodeClaim, instanceTypes, karpv1.CapacityTypeOnDemand, string(ec2types.TenancyDefault), &amifamily.Options{ClusterName: "test"}, "", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(launchTemplates).ToNot(BeEmpty())
+			for _, lt := range launchTemplates {
+				Expect(lt.MetadataOptions.HTTPProtocolIPv6).To(BeNil())
+				Expect(lt.MetadataOptions).ToNot(BeIdenticalTo(nodeClass.Spec.MetadataOptions))
+			}
+			Expect(nodeClass.Spec.MetadataOptions.HTTPProtocolIPv6).To(Equal(new("disabled")))
+			Expect(nodeClass.Spec).To(Equal(*expectedSpec))
+			Expect(nodeClass.Hash(nil)).To(Equal(expectedHash))
+		},
+		Entry("iso", "us-iso-east-1"),
+		Entry("isob", "us-isob-east-1"),
+		Entry("isof", "us-isof-south-1"),
+	)
 	Context("EnclaveEnabled", func() {
 		It("should set EnclaveEnabled to false by default when no resources are requested", func() {
 			amiResolver := amifamily.NewDefaultResolver(fake.DefaultRegion)
