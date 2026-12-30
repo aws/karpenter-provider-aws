@@ -128,6 +128,7 @@ var (
 	AMIFamilyWindows2022                           = "Windows2022"
 	AMIFamilyWindows2025                           = "Windows2025"
 	AMIFamilyCustom                                = "Custom"
+	AliasAMIFamilies                               = []string{AMIFamilyAL2, AMIFamilyAL2023, AMIFamilyBottlerocket, AMIFamilyWindows2019, AMIFamilyWindows2022, AMIFamilyWindows2025}
 	Windows2019                                    = "2019"
 	Windows2022                                    = "2022"
 	Windows2025                                    = "2025"
