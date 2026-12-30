@@ -24,62 +24,162 @@ aws iam create-role --role-name "KarpenterControllerRole-${CLUSTER_NAME}" \
 
 cat << EOF > controller-policy.json
 {
+    "Version": "2012-10-17",
     "Statement": [
         {
-            "Action": [
-                "ssm:GetParameter",
-                "ec2:DescribeImages",
-                "ec2:RunInstances",
-                "ec2:DescribeSubnets",
-                "ec2:DescribeSecurityGroups",
-                "ec2:DescribeLaunchTemplates",
-                "ec2:DescribeInstances",
-                "ec2:DescribeInstanceTypes",
-                "ec2:DescribeInstanceTypeOfferings",
-                "ec2:DeleteLaunchTemplate",
-                "ec2:CreateTags",
-                "ec2:CreateLaunchTemplate",
-                "ec2:CreateFleet",
-                "ec2:DescribeSpotPriceHistory",
-                "pricing:GetProducts"
+            "Sid": "AllowScopedEC2InstanceAccessActions",
+            "Effect": "Allow",
+            "Resource": [
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}::image/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}::snapshot/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:security-group/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:subnet/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:capacity-reservation/*"
             ],
-            "Effect": "Allow",
-            "Resource": "*",
-            "Sid": "Karpenter"
+            "Action": [
+                "ec2:RunInstances",
+                "ec2:CreateFleet"
+            ]
         },
         {
-            "Action": "ec2:TerminateInstances",
+            "Sid": "AllowScopedEC2LaunchTemplateAccessActions",
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:launch-template/*",
+            "Action": [
+                "ec2:RunInstances",
+                "ec2:CreateFleet"
+            ],
             "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned"
+                },
                 "StringLike": {
-                    "ec2:ResourceTag/karpenter.sh/nodepool": "*"
+                    "aws:ResourceTag/karpenter.sh/nodepool": "*"
                 }
-            },
-            "Effect": "Allow",
-            "Resource": "*",
-            "Sid": "ConditionalEC2Termination"
+            }
         },
         {
+            "Sid": "AllowScopedEC2InstanceActionsWithTags",
             "Effect": "Allow",
-            "Action": "iam:PassRole",
+            "Resource": [
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:fleet/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:instance/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:volume/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:network-interface/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:launch-template/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:spot-instances-request/*"
+            ],
+            "Action": [
+                "ec2:RunInstances",
+                "ec2:CreateFleet",
+                "ec2:CreateLaunchTemplate"
+            ],
+            "Condition": {
+                "StringEquals": {
+                    "aws:RequestTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:RequestTag/eks:eks-cluster-name": "${CLUSTER_NAME}"
+                },
+                "StringLike": {
+                    "aws:RequestTag/karpenter.sh/nodepool": "*"
+                }
+            }
+        },
+        {
+            "Sid": "AllowScopedResourceCreationTagging",
+            "Effect": "Allow",
+            "Resource": [
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:fleet/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:instance/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:volume/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:network-interface/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:launch-template/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:spot-instances-request/*"
+            ],
+            "Action": "ec2:CreateTags",
+            "Condition": {
+                "StringEquals": {
+                    "aws:RequestTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:RequestTag/eks:eks-cluster-name": "${CLUSTER_NAME}",
+                    "ec2:CreateAction": [
+                        "RunInstances",
+                        "CreateFleet",
+                        "CreateLaunchTemplate"
+                    ]
+                },
+                "StringLike": {
+                    "aws:RequestTag/karpenter.sh/nodepool": "*"
+                }
+            }
+        },
+        {
+            "Sid": "AllowScopedResourceTagging",
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:instance/*",
+            "Action": "ec2:CreateTags",
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned"
+                },
+                "StringLike": {
+                    "aws:ResourceTag/karpenter.sh/nodepool": "*"
+                },
+                "StringEqualsIfExists": {
+                    "aws:RequestTag/eks:eks-cluster-name": "${CLUSTER_NAME}"
+                },
+                "ForAllValues:StringEquals": {
+                    "aws:TagKeys": [
+                        "eks:eks-cluster-name",
+                        "karpenter.sh/nodeclaim",
+                        "Name"
+                    ]
+                }
+            }
+        },
+        {
+            "Sid": "AllowScopedDeletion",
+            "Effect": "Allow",
+            "Resource": [
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:instance/*",
+                "arn:${AWS_PARTITION}:ec2:${AWS_REGION}:*:launch-template/*"
+            ],
+            "Action": [
+                "ec2:TerminateInstances",
+                "ec2:DeleteLaunchTemplate"
+            ],
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned"
+                },
+                "StringLike": {
+                    "aws:ResourceTag/karpenter.sh/nodepool": "*"
+                }
+            }
+        },
+        {
+            "Sid": "AllowPassingInstanceRole",
+            "Effect": "Allow",
             "Resource": "arn:${AWS_PARTITION}:iam::${AWS_ACCOUNT_ID}:role/KarpenterNodeRole-${CLUSTER_NAME}",
-            "Sid": "PassNodeIAMRole"
-        },
-        {
-            "Effect": "Allow",
-            "Action": "eks:DescribeCluster",
-            "Resource": "arn:${AWS_PARTITION}:eks:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${CLUSTER_NAME}",
-            "Sid": "EKSClusterEndpointLookup"
+            "Action": "iam:PassRole",
+            "Condition": {
+                "StringEquals": {
+                    "iam:PassedToService": [
+                        "ec2.amazonaws.com",
+                        "ec2.amazonaws.com.cn"
+                    ]
+                }
+            }
         },
         {
             "Sid": "AllowScopedInstanceProfileCreationActions",
             "Effect": "Allow",
-            "Resource": "*",
+            "Resource": "arn:${AWS_PARTITION}:iam::${AWS_ACCOUNT_ID}:instance-profile/*",
             "Action": [
                 "iam:CreateInstanceProfile"
             ],
             "Condition": {
                 "StringEquals": {
                     "aws:RequestTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:RequestTag/eks:eks-cluster-name": "${CLUSTER_NAME}",
                     "aws:RequestTag/topology.kubernetes.io/region": "${AWS_REGION}"
                 },
                 "StringLike": {
@@ -90,7 +190,7 @@ cat << EOF > controller-policy.json
         {
             "Sid": "AllowScopedInstanceProfileTagActions",
             "Effect": "Allow",
-            "Resource": "*",
+            "Resource": "arn:${AWS_PARTITION}:iam::${AWS_ACCOUNT_ID}:instance-profile/*",
             "Action": [
                 "iam:TagInstanceProfile"
             ],
@@ -99,6 +199,7 @@ cat << EOF > controller-policy.json
                     "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
                     "aws:ResourceTag/topology.kubernetes.io/region": "${AWS_REGION}",
                     "aws:RequestTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:RequestTag/eks:eks-cluster-name": "${CLUSTER_NAME}",
                     "aws:RequestTag/topology.kubernetes.io/region": "${AWS_REGION}"
                 },
                 "StringLike": {
@@ -110,7 +211,7 @@ cat << EOF > controller-policy.json
         {
             "Sid": "AllowScopedInstanceProfileActions",
             "Effect": "Allow",
-            "Resource": "*",
+            "Resource": "arn:${AWS_PARTITION}:iam::${AWS_ACCOUNT_ID}:instance-profile/*",
             "Action": [
                 "iam:AddRoleToInstanceProfile",
                 "iam:RemoveRoleFromInstanceProfile",
@@ -127,19 +228,67 @@ cat << EOF > controller-policy.json
             }
         },
         {
-            "Sid": "AllowInstanceProfileReadActions",
+            "Sid": "AllowAPIServerEndpointDiscovery",
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:eks:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${CLUSTER_NAME}",
+            "Action": "eks:DescribeCluster"
+        },
+        {
+            "Sid": "AllowInterruptionQueueActions",
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:sqs:${AWS_REGION}:${AWS_ACCOUNT_ID}:${CLUSTER_NAME}",
+            "Action": [
+                "sqs:DeleteMessage",
+                "sqs:GetQueueUrl",
+                "sqs:ReceiveMessage"
+            ]
+        },
+        {
+            "Sid": "AllowRegionalReadActions",
             "Effect": "Allow",
             "Resource": "*",
-            "Action": "iam:GetInstanceProfile"
+            "Action": [
+                "ec2:DescribeCapacityReservations",
+                "ec2:DescribeImages",
+                "ec2:DescribeInstances",
+                "ec2:DescribeInstanceTypeOfferings",
+                "ec2:DescribeInstanceTypes",
+                "ec2:DescribeLaunchTemplates",
+                "ec2:DescribeSecurityGroups",
+                "ec2:DescribeSpotPriceHistory",
+                "ec2:DescribeSubnets"
+            ],
+            "Condition": {
+                "StringEquals": {
+                    "aws:RequestedRegion": "${AWS_REGION}"
+                }
+            }
+        },
+        {
+            "Sid": "AllowSSMReadActions",
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:ssm:${AWS_REGION}::parameter/aws/service/*",
+            "Action": "ssm:GetParameter"
+        },
+        {
+            "Sid": "AllowPricingReadActions",
+            "Effect": "Allow",
+            "Resource": "*",
+            "Action": "pricing:GetProducts"
         },
         {
             "Sid": "AllowUnscopedInstanceProfileListAction",
             "Effect": "Allow",
             "Resource": "*",
             "Action": "iam:ListInstanceProfiles"
+        },
+        {
+            "Sid": "AllowInstanceProfileReadActions",
+            "Effect": "Allow",
+            "Resource": "arn:${AWS_PARTITION}:iam::${AWS_ACCOUNT_ID}:instance-profile/*",
+            "Action": "iam:GetInstanceProfile"
         }
-    ],
-    "Version": "2012-10-17"
+    ]
 }
 EOF
 
