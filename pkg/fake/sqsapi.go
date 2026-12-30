@@ -19,6 +19,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
+	"github.com/samber/lo"
 
 	sdk "github.com/aws/karpenter-provider-aws/pkg/aws"
 )
@@ -30,9 +32,9 @@ const (
 // SQSBehavior must be reset between tests otherwise tests will
 // pollute each other.
 type SQSBehavior struct {
-	GetQueueURLBehavior    MockedFunction[sqs.GetQueueUrlInput, sqs.GetQueueUrlOutput]
-	ReceiveMessageBehavior MockedFunction[sqs.ReceiveMessageInput, sqs.ReceiveMessageOutput]
-	DeleteMessageBehavior  MockedFunction[sqs.DeleteMessageInput, sqs.DeleteMessageOutput]
+	GetQueueURLBehavior        MockedFunction[sqs.GetQueueUrlInput, sqs.GetQueueUrlOutput]
+	ReceiveMessageBehavior     MockedFunction[sqs.ReceiveMessageInput, sqs.ReceiveMessageOutput]
+	DeleteMessageBatchBehavior MockedFunction[sqs.DeleteMessageBatchInput, sqs.DeleteMessageBatchOutput]
 }
 
 type SQSAPI struct {
@@ -45,7 +47,7 @@ type SQSAPI struct {
 func (s *SQSAPI) Reset() {
 	s.GetQueueURLBehavior.Reset()
 	s.ReceiveMessageBehavior.Reset()
-	s.DeleteMessageBehavior.Reset()
+	s.DeleteMessageBatchBehavior.Reset()
 }
 
 //nolint:revive,stylecheck
@@ -63,8 +65,21 @@ func (s *SQSAPI) ReceiveMessage(_ context.Context, input *sqs.ReceiveMessageInpu
 	})
 }
 
-func (s *SQSAPI) DeleteMessage(_ context.Context, input *sqs.DeleteMessageInput, _ ...func(*sqs.Options)) (*sqs.DeleteMessageOutput, error) {
-	return s.DeleteMessageBehavior.Invoke(input, func(_ *sqs.DeleteMessageInput) (*sqs.DeleteMessageOutput, error) {
-		return nil, nil
+func (s *SQSAPI) DeleteMessageBatch(_ context.Context, input *sqs.DeleteMessageBatchInput, _ ...func(*sqs.Options)) (*sqs.DeleteMessageBatchOutput, error) {
+	return s.DeleteMessageBatchBehavior.Invoke(input, func(input *sqs.DeleteMessageBatchInput) (*sqs.DeleteMessageBatchOutput, error) {
+		return &sqs.DeleteMessageBatchOutput{
+			Successful: lo.Map(input.Entries, func(e sqstypes.DeleteMessageBatchRequestEntry, _ int) sqstypes.DeleteMessageBatchResultEntry {
+				return sqstypes.DeleteMessageBatchResultEntry{Id: e.Id}
+			}),
+		}, nil
 	})
+}
+
+// DeletedMessages counts the entries passed to DeleteMessageBatch
+func (s *SQSAPI) DeletedMessages() int {
+	n := 0
+	s.DeleteMessageBatchBehavior.CalledWithInput.ForEach(func(input *sqs.DeleteMessageBatchInput) {
+		n += len(input.Entries)
+	})
+	return n
 }

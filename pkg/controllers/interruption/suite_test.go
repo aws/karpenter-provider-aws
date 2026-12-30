@@ -146,7 +146,7 @@ var _ = Describe("InterruptionHandling", func() {
 			})
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectNotFound(ctx, env.Client, nodeClaim)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 		})
 		It("should only interrupt managed NodeClaims when receiving SQS messages", func() {
 			unmanagedNodeClaim, unmanagedNode := coretest.NodeClaimAndNode(karpv1.NodeClaim{
@@ -168,7 +168,8 @@ var _ = Describe("InterruptionHandling", func() {
 			ExpectMetricCounterValue(metrics.NodeClaimsDisruptedTotal, 1, map[string]string{
 				metrics.ReasonLabel: "spot_interrupted",
 			})
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(2))
+			Expect(sqsapi.DeletedMessages()).To(Equal(2))
+			Expect(sqsapi.DeleteMessageBatchBehavior.Calls()).To(Equal(1))
 		})
 		It("should ignore unmanaged NodeClaims for instance status actions and dry-run metrics", func() {
 			nodeClaim.Spec.NodeClassRef = &karpv1.NodeClassReference{Group: "eks.amazonaws.com", Kind: "NodeClass", Name: "default"}
@@ -222,7 +223,7 @@ var _ = Describe("InterruptionHandling", func() {
 			})
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectNotFound(ctx, env.Client, nodeClaim)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 		})
 		It("should delete the NodeClaim when receiving a scheduled change message", func() {
 			ExpectMessagesCreated(scheduledChangeMessage(lo.Must(utils.ParseInstanceID(nodeClaim.Status.ProviderID))))
@@ -235,7 +236,7 @@ var _ = Describe("InterruptionHandling", func() {
 			})
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectNotFound(ctx, env.Client, nodeClaim)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 		})
 		It("should delete the NodeClaim when receiving a state change message", func() {
 			var nodeClaims []*karpv1.NodeClaim
@@ -268,7 +269,7 @@ var _ = Describe("InterruptionHandling", func() {
 			})
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectNotFound(ctx, env.Client, lo.Map(nodeClaims, func(nc *karpv1.NodeClaim, _ int) client.Object { return nc })...)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(4))
+			Expect(sqsapi.DeletedMessages()).To(Equal(4))
 		})
 		DescribeTable("should handle multiple messages that cause nodeClaim deletion",
 			func(messageBuilder func(string) any) {
@@ -299,7 +300,8 @@ var _ = Describe("InterruptionHandling", func() {
 				ExpectSingletonReconciled(ctx, controller)
 				Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 				ExpectNotFound(ctx, env.Client, lo.Map(nodeClaims, func(nc *karpv1.NodeClaim, _ int) client.Object { return nc })...)
-				Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(100))
+				Expect(sqsapi.DeletedMessages()).To(Equal(100))
+				Expect(sqsapi.DeleteMessageBatchBehavior.Calls()).To(Equal(10))
 			},
 			Entry("with spot interruption messages", func(id string) any { return spotInterruptionMessage(id) }),
 			Entry("with capacity reservation interruption messages", func(id string) any { return capacityReservationInterruptionMessage(id) }),
@@ -317,7 +319,17 @@ var _ = Describe("InterruptionHandling", func() {
 
 			ExpectSingletonReconciled(ctx, controller)
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
+		})
+		It("should return an error when DeleteMessageBatch fails an entry", func() {
+			ExpectMessagesCreated(spotInterruptionMessage(lo.Must(utils.ParseInstanceID(nodeClaim.Status.ProviderID))))
+			ExpectApplied(ctx, env.Client, nodeClaim, node)
+			sqsapi.DeleteMessageBatchBehavior.Output.Set(&servicesqs.DeleteMessageBatchOutput{
+				Failed: []sqstypes.BatchResultErrorEntry{{Id: aws.String("0"), Code: aws.String("ReceiptHandleIsInvalid"), SenderFault: true}},
+			})
+			_, err := controller.Reconcile(ctx)
+			Expect(err).To(MatchError(ContainSubstring("ReceiptHandleIsInvalid")))
+			Expect(sqsapi.DeleteMessageBatchBehavior.Calls()).To(Equal(1))
 		})
 		It("should not observe MessageLatency for no-op messages", func() {
 			// Regression test for https://github.com/aws/karpenter-provider-aws/issues/9523.
@@ -332,7 +344,7 @@ var _ = Describe("InterruptionHandling", func() {
 				MessageId: aws.String(string(uuid.NewUUID())),
 			})
 			ExpectSingletonReconciled(ctx, controller)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 			_, ok := FindMetricWithLabelValues("karpenter_interruption_message_queue_duration_seconds", nil)
 			Expect(ok).To(BeFalse(), "no latency should be recorded for a no-op message")
 
@@ -373,7 +385,7 @@ var _ = Describe("InterruptionHandling", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodeClaim, node)
 			ExpectSingletonReconciled(ctx, controller)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 			_, ok := FindMetricWithLabelValues("karpenter_interruption_message_queue_duration_seconds", nil)
 			Expect(ok).To(BeFalse(), "no latency should be recorded for a message with no usable StartTime")
 		})
@@ -384,7 +396,7 @@ var _ = Describe("InterruptionHandling", func() {
 			ExpectSingletonReconciled(ctx, controller)
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectExists(ctx, env.Client, nodeClaim)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 		})
 		It("should mark the ICE cache for the offering when getting a spot interruption warning", func() {
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{
@@ -398,7 +410,7 @@ var _ = Describe("InterruptionHandling", func() {
 			ExpectSingletonReconciled(ctx, controller)
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectNotFound(ctx, env.Client, nodeClaim)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 
 			// Expect a t3.large in coretest-zone-1a to be added to the ICE cache
 			Expect(unavailableOfferingsCache.IsUnavailable("t3.large", "coretest-zone-1a", []string{}, karpv1.CapacityTypeSpot)).To(BeTrue())
@@ -424,7 +436,7 @@ var _ = Describe("InterruptionHandling", func() {
 			ExpectSingletonReconciled(ctx, controller)
 			Expect(sqsapi.ReceiveMessageBehavior.SuccessfulCalls()).To(Equal(1))
 			ExpectNotFound(ctx, env.Client, nodeClaim)
-			Expect(sqsapi.DeleteMessageBehavior.SuccessfulCalls()).To(Equal(1))
+			Expect(sqsapi.DeletedMessages()).To(Equal(1))
 
 			// A reservation interruption is a non-capacity unavailability: it marks the reserved offering in the shared
 			// UnavailableOfferings cache (driving Available=false), rather than zeroing the reservation manager's count.
