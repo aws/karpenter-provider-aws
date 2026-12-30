@@ -28,6 +28,7 @@ import (
 	arczonalshifttypes "github.com/aws/aws-sdk-go-v2/service/arczonalshift/types"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -180,6 +181,8 @@ var _ = Describe("InstanceProvider", func() {
 		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
 		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		Expect(instance).To(BeNil())
+		// Validation cache should not be updated on failure
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
 
 		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.xlarge", "test-zone-1a",
 			test.GetSubnetsFromZone("test-zone-1a", nodeClass.ZoneInfo()), karpv1.CapacityTypeSpot)).To(BeTrue())
@@ -200,6 +203,8 @@ var _ = Describe("InstanceProvider", func() {
 		instance, err = awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
 		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		Expect(instance).To(BeNil())
+		// Validation cache should not be updated on failure
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
 
 		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.xlarge", "test-zone-1a",
 			test.GetSubnetsFromZone("test-zone-1a", nodeClass.ZoneInfo()), karpv1.CapacityTypeSpot)).To(BeTrue())
@@ -293,6 +298,8 @@ var _ = Describe("InstanceProvider", func() {
 		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
 		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		Expect(instance).To(BeNil())
+		// Validation cache should not be updated on failure
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
 
 		// Capacity should get ICEd when this error is received
 		Expect(awsEnv.UnavailableOfferingsCache.IsUnavailable("m5.xlarge", "test-zone-1a",
@@ -509,6 +516,8 @@ var _ = Describe("InstanceProvider", func() {
 		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
 		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		Expect(instance).To(BeNil())
+		// Validation cache should not be updated on failure
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
 
 		// ReservationCapacityExceeded means the reservation is out of capacity, not unhealthy. Capacity and health are
 		// independent axes, so the offering must stay Available (it is not marked in the UnavailableOfferings cache) —
@@ -1016,6 +1025,8 @@ var _ = Describe("InstanceProvider", func() {
 		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
 		Expect(corecloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		Expect(instance).To(BeNil())
+		// Validation cache should not be updated on failure
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
 
 		// Verify that subnet-1a-2 is the chosen subnet as it has the most IPs
 		Expect(awsEnv.EC2API.CreateFleetBehavior.CalledWithInput.Len()).To(Equal(1))
@@ -1048,6 +1059,38 @@ var _ = Describe("InstanceProvider", func() {
 		Expect(cfCall.LaunchTemplateConfigs).To(HaveLen(1))
 		Expect(cfCall.LaunchTemplateConfigs[0].Overrides).To(HaveLen(1))
 		Expect(lo.FromPtr(cfCall.LaunchTemplateConfigs[0].Overrides[0].SubnetId)).To(Equal("subnet-1a-1"))
+	})
+	It("should update validation cache when CreateFleet succeeds and launches instances", func() {
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
+
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(instance).ToNot(BeNil())
+		// Validation cache should be updated on success
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(1))
+	})
+	It("should not update validation cache when CreateFleet fails", func() {
+		ExpectApplied(ctx, env.Client, nodeClaim, nodePool, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
+
+		awsEnv.EC2API.CreateFleetBehavior.Error.Set(&smithy.GenericAPIError{
+			Code: "UnauthorizedOperation",
+		})
+
+		instanceTypes, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).ToNot(HaveOccurred())
+
+		instance, err := awsEnv.InstanceProvider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
+		Expect(err).To(HaveOccurred())
+		Expect(instance).To(BeNil())
+		// Validation cache should not be updated on failure
+		Expect(awsEnv.ValidationCache.Items()).To(HaveLen(0))
 	})
 	It("should use priotiztied allocation stragaty for an on-demand nodeclaim using nodeoverlay pricing", func() {
 		nodeClaim.Annotations = map[string]string{v1alpha1.PriceOverlayAppliedAnnotationKey: "true"}
@@ -1253,6 +1296,7 @@ var _ = Describe("InstanceProvider", func() {
 					awsEnv.PlacementGroupProvider,
 					awsEnv.ZonalShiftProvider,
 					awsEnv.InstanceCache,
+					awsEnv.ValidationCache,
 					instance.WithEFAProvider(staticEFAProvider(enabled)),
 				)
 				createdInstance, err := provider.Create(ctx, nodeClass, nodeClaim, nil, instanceTypes)
