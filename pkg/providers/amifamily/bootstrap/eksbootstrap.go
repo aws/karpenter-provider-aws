@@ -58,19 +58,19 @@ func (e EKS) Script(_ context.Context) (string, error) {
 func (e EKS) eksBootstrapScript() string {
 	var caBundleArg string
 	if e.CABundle != nil {
-		caBundleArg = fmt.Sprintf("--b64-cluster-ca '%s'", *e.CABundle)
+		caBundleArg = fmt.Sprintf("--b64-cluster-ca %s", bashQuote(*e.CABundle))
 	}
 	var userData bytes.Buffer
 	userData.WriteString("#!/bin/bash -xe\n")
 	userData.WriteString("exec > >(tee /var/log/user-data.log|logger -t user-data -s 2>/dev/console) 2>&1\n")
 	// Due to the way bootstrap.sh is written, parameters should not be passed to it with an equal sign
-	fmt.Fprintf(&userData, "/etc/eks/bootstrap.sh '%s' --apiserver-endpoint '%s' %s", e.ClusterName, e.ClusterEndpoint, caBundleArg)
+	fmt.Fprintf(&userData, "/etc/eks/bootstrap.sh %s --apiserver-endpoint %s %s", bashQuote(e.ClusterName), bashQuote(e.ClusterEndpoint), caBundleArg)
 
 	if e.isIPv6() {
 		userData.WriteString(" \\\n--ip-family ipv6")
 	}
 	if e.KubeletConfig != nil && len(e.KubeletConfig.ClusterDNS) > 0 {
-		fmt.Fprintf(&userData, " \\\n--dns-cluster-ip '%s'", e.KubeletConfig.ClusterDNS[0])
+		fmt.Fprintf(&userData, " \\\n--dns-cluster-ip %s", bashQuote(e.KubeletConfig.ClusterDNS[0]))
 	}
 	// Keyed off the resolved value so this stays consistent with kubeletExtraArgs: --use-max-pods
 	// false is only correct when a --max-pods flag is actually emitted alongside it.
@@ -78,12 +78,18 @@ func (e EKS) eksBootstrapScript() string {
 		userData.WriteString(" \\\n--use-max-pods false")
 	}
 	if args := e.kubeletExtraArgs(); len(args) > 0 {
-		fmt.Fprintf(&userData, " \\\n--kubelet-extra-args '%s'", strings.Join(args, " "))
+		fmt.Fprintf(&userData, " \\\n--kubelet-extra-args %s", bashQuote(strings.Join(args, " ")))
 	}
 	if lo.FromPtr(e.InstanceStorePolicy) == v1.InstanceStorePolicyRAID0 {
 		userData.WriteString(" \\\n--local-disks raid0")
 	}
 	return userData.String()
+}
+
+// bashQuote returns value as a single-quoted bash word. Nothing is special inside single quotes except the closing
+// quote, so each one in the value ends the quoted string, adds an escaped quote, and starts a new quoted string.
+func bashQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 func (e EKS) mergeCustomUserData(userDatas ...string) (string, error) {

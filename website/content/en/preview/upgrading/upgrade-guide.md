@@ -106,6 +106,16 @@ If you get the error `invalid ownership metadata; label validation error:` while
 WHEN CREATING A NEW SECTION OF THE UPGRADE GUIDANCE FOR NEWER VERSIONS, ENSURE THAT YOU COPY THE BETA API ALERT SECTION FROM THE LAST RELEASE TO PROPERLY WARN USERS OF THE RISK OF UPGRADING WITHOUT GOING TO 0.32.x FIRST
 -->
 
+### Upgrading to `1.17.0`+
+
+{{% alert title="Warning" color="warning" %}}
+Karpenter `1.1.0` drops the support for `v1beta1` APIs.
+**Do not** upgrade to `1.1.0`+ without following the [Migration Guide]({{<ref "../../v1.0/upgrading/v1-migration.md#before-upgrading-to-v110">}}).
+{{% /alert %}}
+
+* **Breaking:** EC2NodeClass now rejects `NaN%` as a value in `spec.kubelet` eviction settings, such as `evictionSoft` and `evictionMinimumReclaim`. An affected EC2NodeClass goes `ValidationSucceeded=False` with reason `InvalidKubeletConfiguration` and launches no nodes until it's fixed. Use a percentage from `0%` to `100%` or a quantity.
+* **Breaking:** On AL2 and Windows, EC2NodeClass now rejects `spec.kubelet.clusterDNS` values with characters that aren't used in IP addresses or hostnames, such as `10.100.0.10;`. An affected EC2NodeClass goes `ValidationSucceeded=False` with reason `UnsupportedKubeletConfiguration` and launches no nodes until it's fixed.
+
 ### Upgrading to `1.16.0`+
 
 {{% alert title="Warning" color="warning" %}}
