@@ -50,7 +50,8 @@ cat << EOF > controller-policy.json
             ],
             "Condition": {
                 "StringEquals": {
-                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned"
+                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:ResourceTag/eks:eks-cluster-name": "${CLUSTER_NAME}"
                 },
                 "StringLike": {
                     "aws:ResourceTag/karpenter.sh/nodepool": "*"
@@ -117,7 +118,8 @@ cat << EOF > controller-policy.json
             "Action": "ec2:CreateTags",
             "Condition": {
                 "StringEquals": {
-                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned"
+                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:ResourceTag/eks:eks-cluster-name": "${CLUSTER_NAME}"
                 },
                 "StringLike": {
                     "aws:ResourceTag/karpenter.sh/nodepool": "*"
@@ -147,7 +149,8 @@ cat << EOF > controller-policy.json
             ],
             "Condition": {
                 "StringEquals": {
-                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned"
+                    "aws:ResourceTag/kubernetes.io/cluster/${CLUSTER_NAME}": "owned",
+                    "aws:ResourceTag/eks:eks-cluster-name": "${CLUSTER_NAME}"
                 },
                 "StringLike": {
                     "aws:ResourceTag/karpenter.sh/nodepool": "*"

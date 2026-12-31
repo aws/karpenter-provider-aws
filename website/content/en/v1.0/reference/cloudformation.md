@@ -136,7 +136,7 @@ For `RunInstances` and `CreateFleet` actions, the Karpenter controller can read 
 
 The AllowScopedEC2InstanceAccessActions statement ID (Sid) identifies launch templates that are allowed to be accessed with
 [RunInstances](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RunInstances.html) and [CreateFleet](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateFleet.html) actions.
-For `RunInstances` and `CreateFleet` actions, the Karpenter controller can read (but not create) `launch-template` EC2 resources that have the `kubernetes.io/cluster/${ClusterName}` tag be set to `owned` and a `karpenter.sh/nodepool` tag, scoped for the particular AWS partition and region. This ensures that an instance launch can't access launch templates that weren't provisioned by Karpenter.
+For `RunInstances` and `CreateFleet` actions, the Karpenter controller can read (but not create) `launch-template` EC2 resources that have the `kubernetes.io/cluster/${ClusterName}` tag set to `owned`, the `eks:eks-cluster-name` tag set to `${ClusterName}`, and a `karpenter.sh/nodepool` tag, scoped for the particular AWS partition and region. This ensures that an instance launch can't access launch templates that weren't provisioned by Karpenter.
 
 ```json
 {
@@ -149,7 +149,8 @@ For `RunInstances` and `CreateFleet` actions, the Karpenter controller can read 
   ],
   "Condition": {
     "StringEquals": {
-      "aws:ResourceTag/kubernetes.io/cluster/${ClusterName}": "owned"
+      "aws:ResourceTag/kubernetes.io/cluster/${ClusterName}": "owned",
+      "aws:ResourceTag/eks:eks-cluster-name": "${ClusterName}"
     },
     "StringLike": {
       "aws:ResourceTag/karpenter.sh/nodepool": "*"
@@ -231,7 +232,7 @@ Conditions that must be met include that `aws:RequestTag/kubernetes.io/cluster/$
 
 #### AllowScopedResourceTagging
 
-The AllowScopedResourceTagging Sid allows EC2 [CreateTags](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateTags.html) actions on all instances created by Karpenter after their creation. It enforces that Karpenter is only able to update the tags on cluster instances it is operating on through the `kubernetes.io/cluster/${ClusterName}`" and `karpenter.sh/nodepool` tags.
+The AllowScopedResourceTagging Sid allows EC2 [CreateTags](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateTags.html) actions on all instances created by Karpenter after their creation. It enforces that Karpenter is only able to update the tags on cluster instances it is operating on through the `kubernetes.io/cluster/${ClusterName}`, `eks:eks-cluster-name`, and `karpenter.sh/nodepool` tags.
 Likewise, `RequestTag/eks:eks-cluster-name` must be set to `${ClusterName}`, if it exists, and `TagKeys` must equal `eks:eks-cluster-name`, `karpenter.sh/nodeclaim`, and `Name`, for all values.
 ```json
 {
@@ -241,7 +242,8 @@ Likewise, `RequestTag/eks:eks-cluster-name` must be set to `${ClusterName}`, if 
   "Action": "ec2:CreateTags",
   "Condition": {
     "StringEquals": {
-      "aws:ResourceTag/kubernetes.io/cluster/${ClusterName}": "owned"
+      "aws:ResourceTag/kubernetes.io/cluster/${ClusterName}": "owned",
+      "aws:ResourceTag/eks:eks-cluster-name": "${ClusterName}"
     },
     "StringLike": {
       "aws:ResourceTag/karpenter.sh/nodepool": "*"
@@ -262,7 +264,7 @@ Likewise, `RequestTag/eks:eks-cluster-name` must be set to `${ClusterName}`, if 
 
 #### AllowScopedDeletion
 
-The AllowScopedDeletion Sid allows [TerminateInstances](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_TerminateInstances.html) and [DeleteLaunchTemplate](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteLaunchTemplate.html) actions to delete instance and launch-template resources, provided that `karpenter.sh/nodepool` and `kubernetes.io/cluster/${ClusterName}` tags are set. These tags must be present on all resources that Karpenter is going to delete. This ensures that Karpenter can only delete instances and launch templates that are associated with it.
+The AllowScopedDeletion Sid allows [TerminateInstances](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_TerminateInstances.html) and [DeleteLaunchTemplate](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteLaunchTemplate.html) actions to delete instance and launch-template resources, provided that the `karpenter.sh/nodepool` tag is set, the `kubernetes.io/cluster/${ClusterName}` tag is set to `owned`, and the `eks:eks-cluster-name` tag is set to `${ClusterName}`. These tags must be present on all resources that Karpenter is going to delete. This ensures that Karpenter can only delete instances and launch templates that are associated with it.
 
 ```json
 {
@@ -278,7 +280,8 @@ The AllowScopedDeletion Sid allows [TerminateInstances](https://docs.aws.amazon.
   ],
   "Condition": {
     "StringEquals": {
-      "aws:ResourceTag/kubernetes.io/cluster/${ClusterName}": "owned"
+      "aws:ResourceTag/kubernetes.io/cluster/${ClusterName}": "owned",
+      "aws:ResourceTag/eks:eks-cluster-name": "${ClusterName}"
     },
     "StringLike": {
       "aws:ResourceTag/karpenter.sh/nodepool": "*"
