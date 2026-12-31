@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 
@@ -56,6 +57,7 @@ var _ = Describe("NodeClass Capacity Reservation Reconciler", func() {
 					InstanceMatchCriteria:  ec2types.InstanceMatchCriteriaTargeted,
 					CapacityReservationId:  lo.ToPtr("cr-m5.large-1a-1"),
 					AvailableInstanceCount: lo.ToPtr[int32](10),
+					TotalInstanceCount:     lo.ToPtr[int32](12),
 					State:                  ec2types.CapacityReservationStateActive,
 					ReservationType:        ec2types.CapacityReservationTypeDefault,
 					Interruptible:          lo.ToPtr(false),
@@ -397,4 +399,86 @@ var _ = Describe("NodeClass Capacity Reservation Reconciler", func() {
 		Expect(cr.Interruptible).To(Equal(true))
 		Expect(cr.State).To(Equal(v1.CapacityReservationStateActive))
 	})
+	It("should publish capacity reservation available/total instance gauges", func() {
+		nodeClass.Spec.CapacityReservationSelectorTerms = append(nodeClass.Spec.CapacityReservationSelectorTerms, v1.CapacityReservationSelectorTerm{
+			ID: "cr-m5.large-1a-1",
+		})
+		ExpectApplied(ctx, env.Client, nodeClass)
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+
+		available := capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", nodeClass.Name)
+		Expect(available).To(HaveLen(1))
+		Expect(available[0].labels).To(Equal(map[string]string{
+			"nodeclass":               nodeClass.Name,
+			"capacity_reservation_id": "cr-m5.large-1a-1",
+			"instance_type":           "m5.large",
+			"zone":                    "test-zone-1a",
+		}))
+		Expect(available[0].value).To(Equal(float64(10)))
+
+		total := capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_total_instances", nodeClass.Name)
+		Expect(total).To(HaveLen(1))
+		Expect(total[0].labels).To(Equal(available[0].labels))
+		Expect(total[0].value).To(Equal(float64(12)))
+	})
+	It("should delete capacity reservation gauges when the reservation is deselected", func() {
+		nodeClass.Spec.CapacityReservationSelectorTerms = append(nodeClass.Spec.CapacityReservationSelectorTerms, v1.CapacityReservationSelectorTerm{
+			ID: "cr-m5.large-1a-1",
+		})
+		ExpectApplied(ctx, env.Client, nodeClass)
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", nodeClass.Name)).To(HaveLen(1))
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_total_instances", nodeClass.Name)).To(HaveLen(1))
+
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		nodeClass.Spec.CapacityReservationSelectorTerms = nil
+		ExpectApplied(ctx, env.Client, nodeClass)
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", nodeClass.Name)).To(BeEmpty())
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_total_instances", nodeClass.Name)).To(BeEmpty())
+	})
+	It("should delete capacity reservation gauges when the EC2NodeClass is deleted", func() {
+		nodeClass.Spec.CapacityReservationSelectorTerms = append(nodeClass.Spec.CapacityReservationSelectorTerms, v1.CapacityReservationSelectorTerm{
+			ID: "cr-m5.large-1a-1",
+		})
+		ExpectApplied(ctx, env.Client, nodeClass)
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", nodeClass.Name)).To(HaveLen(1))
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_total_instances", nodeClass.Name)).To(HaveLen(1))
+
+		Expect(env.Client.Delete(ctx, nodeClass)).To(Succeed())
+		ExpectObjectReconciled(ctx, env.Client, controller, nodeClass)
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_available_instances", nodeClass.Name)).To(BeEmpty())
+		Expect(capacityReservationGaugeValues("karpenter_ec2nodeclasses_capacity_reservation_total_instances", nodeClass.Name)).To(BeEmpty())
+	})
 })
+
+type capacityReservationGauge struct {
+	labels map[string]string
+	value  float64
+}
+
+// capacityReservationGaugeValues gathers the named gauge family from the controller-runtime
+// registry and returns only the series recorded for the given EC2NodeClass, since series from
+// other specs (with different EC2NodeClass names) share the registry.
+func capacityReservationGaugeValues(name, nodeClassName string) []capacityReservationGauge {
+	families, err := crmetrics.Registry.Gather()
+	Expect(err).ToNot(HaveOccurred())
+	var gauges []capacityReservationGauge
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, pair := range metric.GetLabel() {
+				labels[pair.GetName()] = pair.GetValue()
+			}
+			if labels["nodeclass"] != nodeClassName {
+				continue
+			}
+			gauges = append(gauges, capacityReservationGauge{labels: labels, value: metric.GetGauge().GetValue()})
+		}
+	}
+	return gauges
+}

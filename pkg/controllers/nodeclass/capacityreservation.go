@@ -55,6 +55,11 @@ func (c *CapacityReservation) Reconcile(ctx context.Context, nc *v1.EC2NodeClass
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("getting capacity reservations, %w", err)
 	}
+	// Clear the EC2NodeClass's series before re-publishing so reservations that were deselected,
+	// expired, or stopped parsing don't leave stale values behind. This only runs after a
+	// successful List, so a transient EC2 error keeps the last known values instead of dropping
+	// the series.
+	deleteCapacityReservationMetrics(nc.Name)
 	if len(reservations) == 0 {
 		nc.Status.CapacityReservations = nil
 		nc.StatusConditions(status.WithClock(c.clk)).SetTrue(v1.ConditionTypeCapacityReservationsReady)
@@ -78,6 +83,7 @@ func (c *CapacityReservation) Reconcile(ctx context.Context, nc *v1.EC2NodeClass
 			continue
 		}
 		nc.Status.CapacityReservations = append(nc.Status.CapacityReservations, reservation)
+		recordCapacityReservationMetrics(nc.Name, reservation, r)
 	}
 	if len(errors) != 0 {
 		log.FromContext(ctx).WithValues(
