@@ -100,7 +100,7 @@ func NewController(
 	celEnv *kubeletcel.CELEnvironment,
 	disableDryRun bool,
 ) *Controller {
-	validation := NewValidationReconciler(clk, kubeClient, cloudProvider, ec2api, amiResolver, instanceTypeProvider, launchTemplateProvider, validationCache, celEnv, disableDryRun)
+	validation := NewValidationReconciler(clk, kubeClient, cloudProvider, recorder, ec2api, amiResolver, instanceTypeProvider, launchTemplateProvider, validationCache, celEnv, disableDryRun)
 	return &Controller{
 		kubeClient:              kubeClient,
 		recorder:                recorder,
