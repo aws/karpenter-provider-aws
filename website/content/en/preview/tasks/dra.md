@@ -379,8 +379,11 @@ Constrain DRA pods to your DRA NodePools as well.
 
 ### Supported Instance Types
 
-Karpenter includes DRA metadata for the instance types below. An instance type with no EFA devices listed doesn't support EFA.
+The table lists instance types for which Karpenter includes NVIDIA GPU DRA metadata.
+The EFA column shows the number of devices in Karpenter's EFA metadata for each of these instance types. A dash indicates no EFA metadata.
 Support for a new instance type requires a new Karpenter release.
+
+[comment]: <> (the content below is generated from hack/docs/dra_gen/main.go)
 
 | Instance type | GPU | GPUs | EFA devices |
 |---------------|-----|------|-------------|
@@ -421,13 +424,20 @@ Support for a new instance type requires a new Karpenter release.
 | `g6e.16xlarge` | NVIDIA L40S | 1 | 1 |
 | `g6e.24xlarge` | NVIDIA L40S | 4 | 2 |
 | `g6e.48xlarge` | NVIDIA L40S | 8 | 4 |
-| `g6f.large` | NVIDIA L4-3Q | 1 | - |
-| `g6f.xlarge` | NVIDIA L4-3Q | 1 | - |
-| `g6f.2xlarge` | NVIDIA L4-6Q | 1 | - |
-| `g6f.4xlarge` | NVIDIA L4-12Q | 1 | - |
+| `g7.2xlarge` | NVIDIA RTX PRO 4500 Blackwell Server Edition | 1 | - |
+| `g7.4xlarge` | NVIDIA RTX PRO 4500 Blackwell Server Edition | 1 | - |
+| `g7.8xlarge` | NVIDIA RTX PRO 4500 Blackwell Server Edition | 1 | 1 |
+| `g7.12xlarge` | NVIDIA RTX PRO 4500 Blackwell Server Edition | 2 | 1 |
+| `g7.24xlarge` | NVIDIA RTX PRO 4500 Blackwell Server Edition | 4 | 1 |
+| `g7.48xlarge` | NVIDIA RTX PRO 4500 Blackwell Server Edition | 8 | 2 |
+| `g7e.2xlarge` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 1 | - |
+| `g7e.4xlarge` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 1 | - |
+| `g7e.8xlarge` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 1 | 1 |
+| `g7e.12xlarge` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 2 | 1 |
+| `g7e.24xlarge` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 4 | 2 |
+| `g7e.48xlarge` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 8 | 4 |
 | `gr6.4xlarge` | NVIDIA L4 | 1 | - |
 | `gr6.8xlarge` | NVIDIA L4 | 1 | 1 |
-| `gr6f.4xlarge` | NVIDIA L4-12Q | 1 | - |
 | `p3dn.24xlarge` | Tesla V100-SXM2-32GB | 8 | 1 |
 | `p4d.24xlarge` | NVIDIA A100-SXM4-40GB | 8 | 4 |
 | `p4de.24xlarge` | NVIDIA A100-SXM4-80GB | 8 | 4 |
@@ -437,6 +447,8 @@ Support for a new instance type requires a new Karpenter release.
 | `p5en.48xlarge` | NVIDIA H200 | 8 | 16 |
 | `p6-b200.48xlarge` | NVIDIA B200 | 8 | 8 |
 | `p6-b300.48xlarge` | NVIDIA B300 SXM6 AC | 8 | 16 |
+
+[comment]: <> (end docs generated content from hack/docs/dra_gen/main.go)
 
 ### Supported Attributes by Driver
 
