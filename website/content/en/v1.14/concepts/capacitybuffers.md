@@ -9,7 +9,7 @@ description: >
 <i class="fa-solid fa-circle-info"></i> <b>Feature State: </b> [Alpha]({{<ref "../reference/settings#feature-gates" >}})
 
 You can use CapacityBuffers to pre-provision spare node capacity so that your workloads can schedule instantly without waiting for new nodes to launch.
-CapacityBuffers implement the Kubernetes SIG Autoscaling [CapacityBuffer API](https://github.com/kubernetes/autoscaler/tree/master/cluster-autoscaler/apis/capacitybuffer) (`autoscaling.x-k8s.io/v1alpha1`), providing compatibility with Cluster Autoscaler's buffer semantics.
+CapacityBuffers implement the Kubernetes SIG Autoscaling [CapacityBuffer API](https://github.com/kubernetes/autoscaler/tree/master/cluster-autoscaler/apis/capacitybuffer) (`autoscaling.x-k8s.io/v1beta1`), providing compatibility with Cluster Autoscaler's buffer semantics.
 
 A CapacityBuffer defines virtual placeholder pods that exist only in Karpenter's scheduling simulation — they are never created as real Kubernetes pods.
 These virtual pods drive node provisioning with spare capacity, participate in every scheduling cycle to maintain the buffer, and automatically refill when real workloads consume the pre-provisioned capacity.
@@ -17,7 +17,7 @@ These virtual pods drive node provisioning with spare capacity, participate in e
 ## CapacityBuffer Configuration
 
 ```yaml
-apiVersion: autoscaling.x-k8s.io/v1alpha1
+apiVersion: autoscaling.x-k8s.io/v1beta1
 kind: CapacityBuffer
 metadata:
   name: web-app-buffer
@@ -177,4 +177,4 @@ The buffer controller reconciles every 30 seconds. Status conditions are updated
 * **Volume stripping**: PVC-backed and ephemeral volumes are stripped from virtual pods since no real PVC exists for topology resolution
 * **Polling for scalableRef changes**: The buffer controller requeues every 30 seconds — changes to a referenced Deployment's replica count take up to 30s to reflect in buffer status
 * **NodePool limits**: Buffer virtual pods are subject to NodePool resource limits. If the NodePool's CPU or memory limit is exhausted, your buffer capacity cannot be fulfilled
-* **Alpha status**: CapacityBuffers are currently in alpha (`autoscaling.x-k8s.io/v1alpha1`) and the API may change in future versions
+* **Alpha status**: CapacityBuffer support in Karpenter is in alpha and requires enabling the `CapacityBuffer` [feature gate]({{<ref "../reference/settings#feature-gates" >}}). The API version is `autoscaling.x-k8s.io/v1beta1`
