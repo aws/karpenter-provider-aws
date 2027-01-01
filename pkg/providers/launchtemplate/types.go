@@ -154,6 +154,7 @@ func (b *CreateLaunchTemplateInputBuilder) Build(ctx context.Context) (*ec2.Crea
 			},
 		},
 	}
+	lt.LaunchTemplateData.KeyName = lo.Ternary(b.options.KeyName != "", lo.ToPtr(b.options.KeyName), nil)
 	// Gate this specifically since the update to CapacityReservationPreference will opt od / spot launches out of open
 	// ODCRs, which is a breaking change from the pre-native ODCR support behavior.
 	if b.LaunchMode(ctx) == LaunchModeTargeted {

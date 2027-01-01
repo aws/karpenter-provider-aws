@@ -426,6 +426,10 @@ spec:
                   format: int32
                   minimum: 0
                   type: integer
+                keyName:
+                  description: KeyName specifies the name of the SSH keyname to enable SSH access to provisioned instances.
+                  maxLength: 255
+                  type: string
                 kubelet:
                   additionalProperties:
                     x-kubernetes-preserve-unknown-fields: true
