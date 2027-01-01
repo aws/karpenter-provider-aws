@@ -59,9 +59,10 @@ jobs:
             [pods]="Performance pods "
             [nodepools]="Performance nodepools "
             [topology]="Performance topology "
+            [apiusage]="Performance apiusage "
           )
           # Longest specs first so they start before parallel=N runs out of slots
-          ORDER="pods topology nodepools"
+          ORDER="pods topology apiusage nodepools"
           PARALLEL="${DISPATCH_PARALLEL:-10}"
           if ! [[ "$PARALLEL" =~ ^[0-9]+$ ]] || (( PARALLEL < 1 || PARALLEL > 10 )); then
             echo "::error::parallel must be 1-10"; exit 1
