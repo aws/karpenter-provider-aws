@@ -17,6 +17,7 @@ package metrics_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/awslabs/operatorpkg/object"
@@ -128,6 +129,15 @@ var _ = AfterEach(func() {
 })
 
 var _ = Describe("MetricsController", func() {
+	It("should skip NodePools whose NodeClass is not ready", func() {
+		nodePool.StatusConditions().SetFalse(karpv1.ConditionTypeNodeClassReady, "NotReady", "NodeClass is not ready")
+		ExpectApplied(ctx, env.Client, nodePool)
+
+		result, err := controller.Reconcile(ctx)
+		Expect(err).To(Succeed())
+		Expect(result.RequeueAfter).To(Equal(time.Minute))
+	})
+
 	Context("Availability", func() {
 		It("should expose availability metrics for instance types", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClass)
