@@ -86,9 +86,11 @@ jobs:
           # ancestor of to_git_ref. The repo-wide latest release can be a newer minor (or an older LTS patch), which
           # would make a release branch "upgrade" by downgrading
           if [[ -z "$FROM_GIT_REF" ]]; then
+            # An empty to_git_ref (the scheduled matrix) checks out the triggering commit, so compare against that
+            head_ref="${TO_GIT_REF:-$GITHUB_SHA}"
             releases=$(gh release list --repo "$REPOSITORY" --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -r)
             for minor in $(sed -E 's/^(v[0-9]+\.[0-9]+)\..*/\1/' <<< "$releases" | uniq); do
-              status=$(gh api "repos/$REPOSITORY/compare/$minor.0...$TO_GIT_REF" --jq .status || true)
+              status=$(gh api "repos/$REPOSITORY/compare/$minor.0...$head_ref" --jq .status || true)
               if [[ "$status" == "ahead" || "$status" == "identical" ]]; then
                 FROM_GIT_REF=$(grep -m1 -F "$minor." <<< "$releases")
                 break
@@ -96,7 +98,7 @@ jobs:
             done
           fi
           if [[ -z "$FROM_GIT_REF" ]]; then
-            echo "::error::unable to resolve the latest release of $REPOSITORY that $TO_GIT_REF is based on"
+            echo "::error::unable to resolve the latest release of $REPOSITORY that ${TO_GIT_REF:-$GITHUB_SHA} is based on"
             exit 1
           fi
           echo "Upgrading from \"$FROM_GIT_REF\""
