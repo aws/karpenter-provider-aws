@@ -133,8 +133,9 @@ func (n Nodeadm) parseUserData() ([]mime.Entry, error) {
 		return archive, nil
 	}
 	// Fallback to YAML or shall script if UserData is not in MIME format. Determine the content type for the
-	// generated MIME header depending on the type of the custom UserData.
-	if err := yaml.Unmarshal([]byte(*n.CustomUserData), lo.ToPtr(map[string]any{})); err == nil {
+	// generated MIME header depending on the type of the custom UserData. A shell script can also be valid YAML, e.g.
+	// when its only command is `echo "status: ok"`, so UserData that starts with a shebang is never parsed as YAML.
+	if !strings.HasPrefix(strings.TrimSpace(userData), "#!") && yaml.Unmarshal([]byte(userData), lo.ToPtr(map[string]any{})) == nil {
 		return []mime.Entry{{
 			ContentType: mime.ContentTypeNodeConfig,
 			Content:     userData,
