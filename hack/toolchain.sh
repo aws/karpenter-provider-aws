@@ -24,8 +24,22 @@ go_install() {
 }
 
 main() {
-    tools
-    kubebuilder
+    case "${1:-all}" in
+        tools)
+            tools
+            ;;
+        kubebuilder)
+            kubebuilder
+            ;;
+        all)
+            tools
+            kubebuilder
+            ;;
+        *)
+            echo "Usage: $0 [tools|kubebuilder|all]" >&2
+            return 1
+            ;;
+    esac
 }
 
 tools() {

@@ -21,17 +21,24 @@ runs:
     - run: sudo chown "$USER" /usr/local
       shell: bash
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      id: cache-toolchain
+      id: cache-tools
       if: ${{ inputs.use-cache == 'true' }}
       with:
-        path: |
-          /usr/local/kubebuilder/bin
-          ~/go/bin
+        path: ~/go/bin
         # Added go version to compensate for this issue with govulncheck: https://github.com/golang/go/issues/65590. Could re-evaluate if this is necessary once the
         # upstream go issue is corrected and if this is causing too many cache misses.
-        key: ${{ runner.os }}-${{ inputs.k8sVersion }}-${{ steps.setup-go.outputs.go-version }}-toolchain-cache-${{ hashFiles('hack/toolchain.sh') }}
-    - if: ${{ steps.cache-toolchain.outputs.cache-hit != 'true' }}
+        key: ${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-tools-cache-${{ hashFiles('hack/toolchain.sh') }}
+    - if: ${{ steps.cache-tools.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: ./hack/toolchain.sh tools
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache-kubebuilder
+      if: ${{ inputs.use-cache == 'true' }}
+      with:
+        path: /usr/local/kubebuilder/bin
+        key: ${{ runner.os }}-${{ inputs.k8sVersion }}-kubebuilder-cache-${{ hashFiles('hack/toolchain.sh') }}
+    - if: ${{ steps.cache-kubebuilder.outputs.cache-hit != 'true' }}
       shell: bash
       env:
         K8S_VERSION: ${{ inputs.k8sVersion }}
-      run: make toolchain
+      run: ./hack/toolchain.sh kubebuilder
